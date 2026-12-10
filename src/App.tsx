@@ -22,7 +22,8 @@ import DetailedReports from './pages/DetailedReports';
 import InventoryLogs from './pages/InventoryLogs';
 import Settings from './pages/Settings';
 import Transfers from './pages/Transfers';
-import GlobalAgentWidget from './components/ai/GlobalAgentWidget';
+// Sheru disabled 10 Dec 2026 — uncomment to re-enable
+// import GlobalAgentWidget from './components/ai/GlobalAgentWidget';
 import ManageCash from './pages/ManageCash';
 
 const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -36,7 +37,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       </main>
       <ConnectivityBadge />
       <SyncEngine />
-      <GlobalAgentWidget />
+      {/* Sheru disabled 10 Dec 2026 — uncomment to re-enable: <GlobalAgentWidget /> */}
     </div>
   );
 };
