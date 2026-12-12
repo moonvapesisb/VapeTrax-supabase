@@ -11,7 +11,13 @@ import type {
 } from '../db';
 import {
   buildOptimisticCheckoutLedger,
+  canPayFromFinanceAccount,
+  canSeeFinanceAccount,
+  canWriteFinanceAccount,
   computeCombinedTotal,
+  financeAccountClass,
+  financeDisplayBalance,
+  financeShareScope,
   deriveAccountBalance,
   reapplyOptimisticLocalOp,
   reconcileFinanceAccounts,
@@ -223,8 +229,15 @@ test('computeCombinedTotal dedupes shared accounts, excludes archived, and enfor
     ownCash: 1000,
     ownPrimary: 2500,
     accessibleBanks: 7000, // 4000 + 3000 counted once
-    linkedCashAndPrimary: 2000, // 600 + 1400 counted once
+    linkedCashAndPrimary: 5000, // legacy 600 + 1400 + shared other-shop bank 3000, each once
     combinedTotal: 12500,
+    ownShopCashOnlineTotal: 7500,
+    otherShopCashOnlineTotal: 5000,
+    bothShopsCashOnlineTotal: 12500,
+    ownOtherCurrentAssetTotal: 0,
+    ownCurrentLiabilityTotal: 0,
+    otherOtherCurrentAssetTotal: 0,
+    otherCurrentLiabilityTotal: 0,
   });
 
   const cashierTotal = computeCombinedTotal(accounts, linked, 'shop-a', false);
@@ -234,6 +247,13 @@ test('computeCombinedTotal dedupes shared accounts, excludes archived, and enfor
     accessibleBanks: 0,
     linkedCashAndPrimary: 0,
     combinedTotal: 1000,
+    ownShopCashOnlineTotal: 1000,
+    otherShopCashOnlineTotal: 0,
+    bothShopsCashOnlineTotal: 1000,
+    ownOtherCurrentAssetTotal: 0,
+    ownCurrentLiabilityTotal: 0,
+    otherOtherCurrentAssetTotal: 0,
+    otherCurrentLiabilityTotal: 0,
   });
 });
 
@@ -248,6 +268,7 @@ test('revertOptimisticLocalOp and reapplyOptimisticLocalOp cleanly reverse and r
     amount: 500,
     expenseDate: NOW,
     paidFromAccountId: 'cash-a',
+    vendorId: null,
     createdAtClient: NOW,
     createdAt: NOW,
     updatedAt: NOW,
@@ -419,6 +440,7 @@ test('retry after rollback restores created account with opening balance and edi
     amount: 300,
     expenseDate: NOW,
     paidFromAccountId: 'cash-a',
+    vendorId: null,
     createdAtClient: NOW,
     createdAt: NOW,
     updatedAt: NOW,
@@ -608,3 +630,99 @@ test('summarizeVisibleFinanceView gives identical Dashboard and Manage Cash comb
 });
 
 
+
+test('account classification excludes receivable/payable from cash+online totals', () => {
+  const hostelcity = [
+    makeAccount({ id: 'hc-cash', ownerShopId: 'hostelcity', name: 'Shop Cash', type: 'shopCash', balance: 27660 }),
+    makeAccount({ id: 'hc-online', ownerShopId: 'hostelcity', name: 'Talha Khayyam Shop Online', type: 'primaryOnline', balance: 2750 }),
+    makeAccount({ id: 'hc-askari', ownerShopId: 'hostelcity', name: 'Askari Bank Hostelcity', type: 'secondaryBank', balance: 4150, accountClass: 'online', shareScope: 'shopOnly' }),
+    makeAccount({ id: 'hc-recv', ownerShopId: 'hostelcity', name: 'Barakahu Receivable', type: 'secondaryBank', balance: 121600, accountClass: 'otherCurrentAsset', shareScope: 'shopOnly' }),
+  ];
+  const linked: LinkedShopFinanceSummary[] = [{
+    shopId: 'barakahu',
+    shopName: 'Moon Vapes Barakahu',
+    shopCashBalance: 25450,
+    shopCashOverdrawn: false,
+    primaryOnlineBalance: 100,
+    primaryOnlineName: 'Primary Online',
+    primaryOnlineOverdrawn: false,
+    accounts: [
+      { id: 'bk-cash', name: 'Shop Cash', type: 'shopCash', accountClass: 'cash', shareScope: 'shopOnly', balance: 25450, isOverdrawn: false },
+      { id: 'bk-online', name: 'Primary Online', type: 'primaryOnline', accountClass: 'online', shareScope: 'shopOnly', balance: 100, isOverdrawn: false },
+      { id: 'bk-askari', name: 'Askari Bank Barakahu', type: 'secondaryBank', accountClass: 'online', shareScope: 'shopOnly', balance: 200, isOverdrawn: false },
+      { id: 'bk-payable', name: 'Hostelcity Payable', type: 'secondaryBank', accountClass: 'currentLiability', shareScope: 'shopOnly', balance: -121600, isOverdrawn: false },
+    ],
+    cashOnlineTotal: 25750,
+    otherCurrentAssetTotal: 0,
+    currentLiabilityTotal: 121600,
+    fetchedAt: NOW,
+  }];
+
+  const totals = computeCombinedTotal(hostelcity, linked, 'hostelcity', true);
+  assert.equal(totals.ownShopCashOnlineTotal, 34560);
+  assert.equal(totals.otherShopCashOnlineTotal, 25750);
+  assert.equal(totals.bothShopsCashOnlineTotal, 60310);
+  assert.equal(totals.ownOtherCurrentAssetTotal, 121600);
+  assert.equal(totals.otherCurrentLiabilityTotal, 121600);
+  assert.equal(financeDisplayBalance({ balance: -121600, type: 'secondaryBank', name: 'Hostelcity Payable', accountClass: 'currentLiability' }), 121600);
+});
+
+test('share scope controls other-shop visibility/write and payable classes', () => {
+  const shared = makeAccount({
+    id: 'shared', shopId: 'shop-b', ownerShopId: 'shop-b', name: 'Shared Bank',
+    type: 'secondaryBank', balance: 1000, accountClass: 'online', shareScope: 'sharedLinked',
+  });
+  const shopOnly = makeAccount({
+    id: 'only', shopId: 'shop-b', ownerShopId: 'shop-b', name: 'Barakahu Receivable',
+    type: 'secondaryBank', balance: 1000, accountClass: 'otherCurrentAsset', shareScope: 'shopOnly',
+  });
+  const liability = makeAccount({
+    id: 'payable', name: 'Hostelcity Payable', type: 'secondaryBank',
+    balance: -1000, accountClass: 'currentLiability', shareScope: 'shopOnly',
+  });
+
+  assert.equal(canSeeFinanceAccount(shared, 'shop-a', true), true);
+  assert.equal(canWriteFinanceAccount(shared, 'shop-a', true), true);
+  assert.equal(canSeeFinanceAccount(shopOnly, 'shop-a', true), false);
+  assert.equal(canWriteFinanceAccount(shopOnly, 'shop-a', true), false);
+  assert.equal(canPayFromFinanceAccount(shared, 'shop-a', true), true);
+  assert.equal(canPayFromFinanceAccount(shopOnly, 'shop-b', true), false);
+  assert.equal(canPayFromFinanceAccount(liability, 'shop-a', true), false);
+  assert.equal(financeAccountClass({ type: 'secondaryBank', name: 'Old Receivable' }), 'otherCurrentAsset');
+  assert.equal(financeAccountClass({ type: 'secondaryBank', name: 'Old Payable' }), 'currentLiability');
+  assert.equal(financeShareScope({ type: 'secondaryBank', name: 'Old Bank' }), 'sharedLinked');
+});
+
+test('update account rollback/reapply preserves classification and scope', async () => {
+  const before = makeAccount({
+    id: 'acc-1', name: 'Askari', type: 'secondaryBank', balance: 100,
+    accountClass: 'online', shareScope: 'sharedLinked',
+  });
+  const after = { ...before, accountClass: 'otherCurrentAsset', shareScope: 'shopOnly' };
+  const op: SyncOperation = {
+    id: 9,
+    type: 'update_finance_account',
+    payload: {
+      p_id: 'acc-1', p_name: 'Askari', p_bank_name: null, p_account_number: null,
+      p_account_class: 'otherCurrentAsset', p_share_scope: 'shopOnly',
+    },
+    localRollback: {
+      accountBackup: {
+        id: before.id, name: before.name, bankName: before.bankName,
+        accountNumber: before.accountNumber, accountClass: before.accountClass,
+        shareScope: before.shareScope, isArchived: false, archivedAt: before.archivedAt,
+      },
+    },
+    status: 'failed',
+    createdAt: NOW,
+    retryCount: 0,
+  };
+  const mem = makeMemoryStore({ accounts: [after], queue: [op] });
+
+  await revertOptimisticLocalOp(op, {}, mem.store);
+  assert.equal(mem.accounts.get('acc-1')?.accountClass, 'online');
+  assert.equal(mem.accounts.get('acc-1')?.shareScope, 'sharedLinked');
+  await reapplyOptimisticLocalOp(mem.queue.get(9)!, mem.store);
+  assert.equal(mem.accounts.get('acc-1')?.accountClass, 'otherCurrentAsset');
+  assert.equal(mem.accounts.get('acc-1')?.shareScope, 'shopOnly');
+});
