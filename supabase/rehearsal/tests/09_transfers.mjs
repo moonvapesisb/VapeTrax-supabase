@@ -29,6 +29,7 @@ import {
 } from '../lib.mjs';
 
 const FILE = migrationFiles().find(m => m.version === '20261012200000');
+const FILE10 = migrationFiles().find(m => m.version === '20261212100000');
 const VERIFY = read(path.join(SUPA, 'diagnostics/verify_20261012200000.sql'));
 
 const A = MAIN_SHOP;                                // admin, shop A (main)
@@ -62,7 +63,9 @@ const snap = async () => JSON.stringify(await q(`select
   (select count(*) from public.inventory_logs) as logs,
   (select count(*) from public.stock_transfers) as transfers,
   (select count(*) from public.stock_transfer_items) as items,
-  (select count(*) from public.product_links) as links`));
+  (select count(*) from public.product_links) as links,
+  (select json_agg(json_build_object('i', id, 'b', balance) order by id) from public.finance_accounts) as accounts,
+  (select count(*) from public.finance_transactions) as finance_tx`));
 
 // ---------------------------------------------------------------------
 // Two shops, a cashier, two strangers. The archive columns come from
@@ -101,6 +104,10 @@ await db.exec(`
     ('aB5', 'aMango', '${A}', 30,  0, 'sold',   '2026-09-06T00:00:00Z'),
     ('bB1', 'bLychee', '${B}', 30, 30, 'closed', '2026-09-01T00:00:00Z');
   update public.bottles set "archivedAt" = now() where id = 'aB0';
+  select set_config('vapetrax.last_price_internal', 'on', false);
+  update public.products set "lastPurchasePrice" = "costPrice", "lastPurchaseAt" = '2026-12-01T00:00:00Z',
+    "lastPurchaseSource" = 'manual' where "costPrice" > 0;
+  select set_config('vapetrax.last_price_internal', 'off', false);
 `);
 
 // ---------------------------------------------------------------------
@@ -326,7 +333,10 @@ ok('the product pair is remembered both ways',
   && (await q1(`select "toProductId" from public.product_links where "fromShop" = $1 and "fromProductId" = 'bCoil' and "toShop" = $2`, [B, A]))?.toProductId === 'aCoil');
 
 // A new purchase price at A; B's own prices must not follow.
-await db.query(`update public.products set "unitCostPerMl" = 60, "costPrice" = 1800, "sellingPrice" = 2500, "pricePerMl" = 90 where id = 'aMango'`);
+await db.exec(`select set_config('vapetrax.last_price_internal', 'on', false);
+  update public.products set "unitCostPerMl" = 60, "costPrice" = 1800, "lastPurchasePrice" = 1800,
+    "lastPurchaseAt" = now(), "lastPurchaseSource" = 'manual', "sellingPrice" = 2500, "pricePerMl" = 90 where id = 'aMango';
+  select set_config('vapetrax.last_price_internal', 'off', false);`);
 const t5 = await transfer(A, 'mut-mango-2', B, [{ productId: 'aMango', quantity: 1 }]);
 const bMango2 = await product(bMangoId);
 ok('e-liquid into the existing product: prices unchanged (2000, 70 per ml)',
@@ -389,15 +399,15 @@ ok("... A's log says where it came from",
 //      way (pieces vs ml) is not used.
 // ---------------------------------------------------------------------
 await db.exec(`
-  insert into public.products (id, "shopId", name, category, "costPrice", "sellingPrice", "stockQuantity", "bottleSize", "pricePerMl", "unitCostPerMl") values
-    ('aMint',  '${A}', 'Mint',          'e-liquid', 1500,                 2000,            90,                   '30', 70, 50),
-    ('aNan',   '${A}', 'NaN Pod',       'device',   1000,                 1500,            'NaN'::numeric,       null, 0,  0),
-    ('aInf',   '${A}', 'Inf Pod',       'device',   1000,                 1500,            'Infinity'::numeric,  null, 0,  0),
-    ('aCoilZ', '${A}', 'Coil Z',        'coil',     'NaN'::numeric,       350,             5,                    null, 0,  0),
-    ('bCoilZ', '${B}', 'Coil Z',        'coil',     200,                  400,             4,                    null, 0,  0),
-    ('aPrNan', '${A}', 'Price NaN Pod', 'device',   'Infinity'::numeric,  'NaN'::numeric,  2,                    null, 0,  0),
-    ('aPodN',  '${A}', 'Pod N',         'device',   900,                  1400,            3,                    null, 0,  0),
-    ('bPodN',  '${B}', 'Pod N',         'device',   900,                  1400,            'NaN'::numeric,       null, 0,  0);
+  insert into public.products (id, "shopId", name, category, "costPrice", "sellingPrice", "stockQuantity", "bottleSize", "pricePerMl", "unitCostPerMl", "lastPurchasePrice", "lastPurchaseAt", "lastPurchaseSource") values
+    ('aMint',  '${A}', 'Mint',          'e-liquid', 1500,                 2000,            90,                   '30', 70, 50, 1500, now(), 'manual'),
+    ('aNan',   '${A}', 'NaN Pod',       'device',   1000,                 1500,            'NaN'::numeric,       null, 0,  0, 1000, now(), 'manual'),
+    ('aInf',   '${A}', 'Inf Pod',       'device',   1000,                 1500,            'Infinity'::numeric,  null, 0,  0, 1000, now(), 'manual'),
+    ('aCoilZ', '${A}', 'Coil Z',        'coil',     'NaN'::numeric,       350,             5,                    null, 0,  0, 250, now(), 'manual'),
+    ('bCoilZ', '${B}', 'Coil Z',        'coil',     200,                  400,             4,                    null, 0,  0, 200, now(), 'manual'),
+    ('aPrNan', '${A}', 'Price NaN Pod', 'device',   'Infinity'::numeric,  'NaN'::numeric,  2,                    null, 0,  0, 700, now(), 'manual'),
+    ('aPodN',  '${A}', 'Pod N',         'device',   900,                  1400,            3,                    null, 0,  0, 900, now(), 'manual'),
+    ('bPodN',  '${B}', 'Pod N',         'device',   900,                  1400,            'NaN'::numeric,       null, 0,  0, 900, now(), 'manual');
   insert into public.bottles (id, "productId", "shopId", "bottleSize", "remainingMl", status, "createdAt") values
     ('mi1', 'aMint', '${A}', 30, 30, 'closed', '2026-09-01T00:00:00Z'),
     ('mi2', 'aMint', '${A}', 30, 30, 'closed', '2026-09-02T00:00:00Z'),
@@ -427,12 +437,12 @@ ok('preview flags them: not a number here (stock shown as 0), not a number at th
 const t10 = await transfer(A, 'mut-nancost-1', B, [{ productId: 'aCoilZ', quantity: 1 }, { productId: 'aPrNan', quantity: 2 }]);
 const l10 = id => t10.lines.find(l => l.fromProductId === id);
 const bCoilZ = await product('bCoilZ');
-ok("a sender cost that is not a number counts as unknown: B's existing cost stays 200 (never NaN), price 400 kept",
-  l10('aCoilZ').toProductId === 'bCoilZ' && bCoilZ.cost === 200 && bCoilZ.sell === 400 && bCoilZ.stock === 5
-  && num(l10('aCoilZ').costPerUnit) === 0, JSON.stringify([bCoilZ, l10('aCoilZ')]));
+ok("a sender weighted cost that is not a number is ignored: last purchase 250 values the transfer and B cost becomes (4x200+250)/5=210",
+  l10('aCoilZ').toProductId === 'bCoilZ' && bCoilZ.cost === 210 && bCoilZ.sell === 400 && bCoilZ.stock === 5
+  && num(l10('aCoilZ').costPerUnit) === 250 && num(l10('aCoilZ').lastPurchasePrice) === 250, JSON.stringify([bCoilZ, l10('aCoilZ')]));
 const bPrNan = await product(l10('aPrNan').toProductId);
-ok('a product created from one whose cost and price are not numbers gets 0 (unknown), never NaN',
-  l10('aPrNan').createdProduct && bPrNan.cost === 0 && bPrNan.sell === 0 && bPrNan.stock === 2, JSON.stringify(bPrNan));
+ok('a product created from one whose weighted cost and price are not numbers gets last purchase cost 700 and price 0, never NaN',
+  l10('aPrNan').createdProduct && bPrNan.cost === 700 && bPrNan.sell === 0 && bPrNan.stock === 2, JSON.stringify(bPrNan));
 
 // B turns the product A's Pod X went into into a 30 ml e-liquid.
 await db.query(`update public.products set category = 'e-liquid', "bottleSize" = '30' where id = $1`, [bPodId]);
@@ -482,8 +492,11 @@ ok('the history stays readable by both shops', await seen(A) === total && await 
 // ---------------------------------------------------------------------
 const before = await dbState(db);
 const rows = lastRows(await db.exec(read(FILE.path)));
+// The old file replaces preview/transfer with its stock-only versions;
+// Muse SQL 10 is the later migration and must be re-applied after it.
+await db.exec(read(FILE10.path));
 const diff = stateDiff(before, await dbState(db));
-ok('running the migration again changes nothing (schema, rights, policies, functions, rows)', diff.length === 0, showDiff(diff));
+ok('running the old migration then Muse SQL 10 again changes nothing (schema, rights, policies, functions, rows)', diff.length === 0, showDiff(diff));
 ok('its validation table: every check ok', rows.length > 5 && rows.every(x => x.ok === true), JSON.stringify(rows));
 const v = JSON.parse((await q1(VERIFY)).jsonb_pretty);
 ok('verify_20261012200000: all_checks_passed', v.all_checks_passed === true, JSON.stringify(v.checks));
