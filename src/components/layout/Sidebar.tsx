@@ -26,7 +26,8 @@ import {
   Home,
   Landmark,
   ArrowLeftRight,
-  KeyRound
+  KeyRound,
+  Zap
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useConnectivity } from '../../hooks/useConnectivity';
@@ -122,6 +123,7 @@ const Sidebar: React.FC = () => {
     { name: 'Bills & Expense', path: '/expenses', icon: DollarSign, roles: ['admin', 'cashier'] },
     { name: 'Credit / Customers', path: '/customers', icon: Users, roles: ['admin', 'cashier'] },
     { name: 'Employee Allowance', path: '/employee-allowance', icon: KeyRound, roles: ['admin', 'cashier'] },
+    { name: 'Utilities', path: '/utilities', icon: Zap, roles: ['admin', 'cashier'] },
     { name: 'Inventory Logs', path: '/inventory-logs', icon: ClipboardList, roles: ['admin', 'cashier'] },
   ];
 
