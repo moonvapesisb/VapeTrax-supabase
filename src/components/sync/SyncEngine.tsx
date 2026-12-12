@@ -291,6 +291,8 @@ const executeItemRpc = (item: SyncOperation) => {
           p_account_id: optStr(p.p_account_id),
           p_rev_tx_id: optStr(p.p_rev_tx_id),
           p_new_tx_id: optStr(p.p_new_tx_id),
+          p_vendor_id: optStr(p.p_vendor_id),
+          p_vendor_set: p.p_vendor_set === true,
         });
       case 'delete_expense':
         return supabase.rpc('delete_expense', {
