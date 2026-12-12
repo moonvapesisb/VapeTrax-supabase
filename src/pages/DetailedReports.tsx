@@ -23,6 +23,7 @@ import { VendorLedger } from '../components/reports/VendorLedger';
 import { DeadLevelReport } from '../components/reports/DeadLevelReport';
 import { CustomerLedger } from '../components/reports/CustomerLedger';
 import { ProfitLossReport } from '../components/reports/ProfitLossReport';
+import { ProductDetailReport, type ProductSummaryExportRow } from '../components/reports/ProductDetailReport';
 import { pakistanMonthRange, type ProfitLossStatementLine } from '../lib/profitLoss';
 
 // Reports read exactly the chosen dates, page by page, with no fixed window.
@@ -56,6 +57,10 @@ const DetailedReports: React.FC = () => {
   const handleProfitLossExportLines = useCallback((lines: ProfitLossStatementLine[] | null) => {
     setProfitLossExportLines(lines);
   }, []);
+  const [productExportRows, setProductExportRows] = useState<ProductSummaryExportRow[] | null>(null);
+  const handleProductExportRows = useCallback((rows: ProductSummaryExportRow[] | null) => {
+    setProductExportRows(rows);
+  }, []);
   const [dateRange, setDateRange] = useState({
     start: format(subDays(new Date(), 30), 'yyyy-MM-dd'),
     end: format(new Date(), 'yyyy-MM-dd')
@@ -63,6 +68,7 @@ const DetailedReports: React.FC = () => {
 
   const handleGenerate = () => {
     setProfitLossExportLines(null);
+    setProductExportRows(null);
     setGeneratedNonce(n => n + 1);
     const start = pakistanDayStart(dateRange.start);
     const end = pakistanDayEnd(dateRange.end);
@@ -75,17 +81,41 @@ const DetailedReports: React.FC = () => {
     setGenerated({ startStr: dateRange.start, endStr: dateRange.end, start, end });
   };
 
+  const applyRange = (startDate: string, endDate: string) => {
+    setProfitLossExportLines(null);
+    setProductExportRows(null);
+    setGeneratedNonce(n => n + 1);
+    setDateRange({ start: startDate, end: endDate });
+    setGenerated({
+      startStr: startDate,
+      endStr: endDate,
+      start: pakistanDayStart(startDate),
+      end: pakistanDayEnd(endDate),
+    });
+  };
+
   const applyMonthPreset = (offset: number) => {
     const range = pakistanMonthRange(offset);
-    setProfitLossExportLines(null);
-    setGeneratedNonce(n => n + 1);
-    setDateRange({ start: range.startDate, end: range.endDate });
-    setGenerated({
-      startStr: range.startDate,
-      endStr: range.endDate,
-      start: pakistanDayStart(range.startDate),
-      end: pakistanDayEnd(range.endDate),
-    });
+    applyRange(range.startDate, range.endDate);
+  };
+
+  const pakistanToday = () => {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(new Date());
+    const get = (type: string) => parts.find(part => part.type === type)?.value || '';
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  };
+
+  const applyProductPreset = (preset: 'last30' | 'allTime') => {
+    const today = pakistanToday();
+    if (preset === 'allTime') {
+      applyRange('2000-01-01', today);
+      return;
+    }
+    const start = new Date(`${today}T12:00:00Z`);
+    start.setUTCDate(start.getUTCDate() - 29);
+    applyRange(start.toISOString().slice(0, 10), today);
   };
 
   const profitLossSales = useMemo(() => {
@@ -128,6 +158,14 @@ const DetailedReports: React.FC = () => {
       XLSX.writeFile(wb, `VapeTrax_Profit_and_Loss_${generated?.startStr ?? dateRange.start}_to_${generated?.endStr ?? dateRange.end}.xlsx`);
       return;
     }
+    if (reportType === 'product detail') {
+      if (!productExportRows) return;
+      const ws = XLSX.utils.json_to_sheet(productExportRows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Product Summary');
+      XLSX.writeFile(wb, `VapeTrax_Product_Detail_${generated?.startStr ?? dateRange.start}_to_${generated?.endStr ?? dateRange.end}.xlsx`);
+      return;
+    }
     const ws = XLSX.utils.json_to_sheet(filteredData.map(item => ({
       ID: item.id,
       Date: format(toDisplayDate(item.saleDate || item.expenseDate, item.saleDateClient || item.createdAtClient) || new Date(), 'yyyy-MM-dd'),
@@ -158,7 +196,7 @@ const DetailedReports: React.FC = () => {
         <div className="flex items-center gap-3">
           <button
             onClick={exportToExcel}
-            disabled={reportType === 'profit & loss' && !profitLossExportLines}
+            disabled={(reportType === 'profit & loss' && !profitLossExportLines) || (reportType === 'product detail' && !productExportRows)}
             className="flex items-center gap-2 px-5 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 font-bold text-xs uppercase tracking-widest rounded-xl transition-all shadow-sm disabled:opacity-40"
           >
             <Download size={18} />
@@ -176,7 +214,7 @@ const DetailedReports: React.FC = () => {
         <div className="flex-1 space-y-3">
           <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Report Type</label>
           <div className="flex flex-wrap bg-slate-50 border border-slate-100 rounded-xl p-1">
-            {['profit & loss', 'sales', 'expenses', 'vendor ledger', 'customer ledger', 'stock / dead level'].map((type) => (
+            {['profit & loss', 'product detail', 'sales', 'expenses', 'vendor ledger', 'customer ledger', 'stock / dead level'].map((type) => (
               <button
                 key={type}
                 onClick={() => setReportType(type)}
@@ -219,16 +257,28 @@ const DetailedReports: React.FC = () => {
               Generate
             </button>
           </div>
-          {reportType === 'profit & loss' && (
+          {(reportType === 'profit & loss' || reportType === 'product detail') && (
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Month-end:</span>
+              <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                {reportType === 'profit & loss' ? 'Month-end:' : 'Presets:'}
+              </span>
               <button onClick={() => applyMonthPreset(0)} className="px-3 py-1.5 rounded-lg bg-violet-50 text-violet-700 text-xs font-bold hover:bg-violet-100">
                 This Month
               </button>
               <button onClick={() => applyMonthPreset(-1)} className="px-3 py-1.5 rounded-lg bg-violet-50 text-violet-700 text-xs font-bold hover:bg-violet-100">
                 Last Month
               </button>
-              <span className="text-[11px] text-slate-400">Pakistan calendar month, or choose custom dates and Generate.</span>
+              {reportType === 'product detail' && (
+                <>
+                  <button onClick={() => applyProductPreset('last30')} className="px-3 py-1.5 rounded-lg bg-violet-50 text-violet-700 text-xs font-bold hover:bg-violet-100">
+                    Last 30 Days
+                  </button>
+                  <button onClick={() => applyProductPreset('allTime')} className="px-3 py-1.5 rounded-lg bg-violet-50 text-violet-700 text-xs font-bold hover:bg-violet-100">
+                    All Time
+                  </button>
+                </>
+              )}
+              <span className="text-[11px] text-slate-400">Pakistan calendar dates, or choose custom dates and Generate.</span>
             </div>
           )}
         </div>
@@ -237,6 +287,17 @@ const DetailedReports: React.FC = () => {
       {reportType === 'vendor ledger' && <VendorLedger shopId={shopId} />}
       {reportType === 'stock / dead level' && <DeadLevelReport shopId={shopId} isAdmin={userRole === 'admin'} />}
       {reportType === 'customer ledger' && <CustomerLedger shopId={shopId} isAdmin={userRole === 'admin'} />}
+      {reportType === 'product detail' && hasSearched && !loadError && generated && (
+        <ProductDetailReport
+          key={`${generated.startStr}-${generated.endStr}-${generatedNonce}`}
+          shopId={shopId}
+          sales={profitLossSales}
+          customers={customers}
+          startDate={generated.startStr}
+          endDate={generated.endStr}
+          onExportRowsChange={handleProductExportRows}
+        />
+      )}
       {reportType === 'profit & loss' && hasSearched && !loadError && generated && (
         <ProfitLossReport
           key={`${generated.startStr}-${generated.endStr}-${generatedNonce}`}
@@ -268,7 +329,7 @@ const DetailedReports: React.FC = () => {
       )}
 
       {/* Report Summary Cards */}
-      {hasSearched && !loadError && !['profit & loss', 'vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && (
+      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="glass-card p-6">
             <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Total Entries</p>
@@ -290,7 +351,7 @@ const DetailedReports: React.FC = () => {
       )}
 
       {/* Report Table */}
-      {hasSearched && !loadError && !['profit & loss', 'vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && (
+      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && (
         <div className="glass-card overflow-hidden">
           <div className="px-8 py-6 border-b border-slate-100 flex items-center justify-between">
             <h3 className="text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2">
