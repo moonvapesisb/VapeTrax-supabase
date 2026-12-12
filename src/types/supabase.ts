@@ -179,6 +179,42 @@ export type Database = {
         }
         Relationships: []
       }
+      expense_items: {
+        Row: {
+          createdAt: string
+          expenseId: string
+          id: string
+          lineTotal: number
+          productId: string
+          productName: string
+          shopId: string
+          unitPrice: number
+          units: number
+        }
+        Insert: {
+          createdAt?: string
+          expenseId: string
+          id: string
+          lineTotal: number
+          productId: string
+          productName?: string
+          shopId: string
+          unitPrice: number
+          units: number
+        }
+        Update: {
+          createdAt?: string
+          expenseId?: string
+          id?: string
+          lineTotal?: number
+          productId?: string
+          productName?: string
+          shopId?: string
+          unitPrice?: number
+          units?: number
+        }
+        Relationships: []
+      }
       expenses: {
         Row: {
           actorName: string | null
@@ -192,6 +228,7 @@ export type Database = {
           expenseDate: string | null
           id: string
           paidFromAccountId: string | null
+          vendorId: string | null
           shopId: string
           updatedAt: string | null
         }
@@ -207,6 +244,7 @@ export type Database = {
           expenseDate?: string | null
           id: string
           paidFromAccountId?: string | null
+          vendorId?: string | null
           shopId: string
           updatedAt?: string | null
         }
@@ -222,6 +260,7 @@ export type Database = {
           expenseDate?: string | null
           id?: string
           paidFromAccountId?: string | null
+          vendorId?: string | null
           shopId?: string
           updatedAt?: string | null
         }
@@ -945,6 +984,21 @@ export type Database = {
           p_expense_id: string
           p_shop_id: string
           p_tx_id: string
+          p_vendor_id?: string | null
+        }
+        Returns: Json
+      }
+      record_paid_inventory_expense: {
+        Args: {
+          p_account_id: string
+          p_category: string
+          p_description: string
+          p_expense_date: string
+          p_expense_id: string
+          p_items: Json
+          p_shop_id: string
+          p_tx_id: string
+          p_vendor_id: string
         }
         Returns: Json
       }
