@@ -26,6 +26,7 @@ import Transfers from './pages/Transfers';
 // import GlobalAgentWidget from './components/ai/GlobalAgentWidget';
 import ManageCash from './pages/ManageCash';
 import Finance from './pages/Finance';
+import EmployeeAllowance from './pages/EmployeeAllowance';
 
 const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return (
@@ -132,6 +133,12 @@ function App() {
             <Route path="/finance" element={
               <ProtectedRoute requiredRole="admin">
                 <Layout><Finance /></Layout>
+              </ProtectedRoute>
+            } />
+
+            <Route path="/employee-allowance" element={
+              <ProtectedRoute>
+                <Layout><EmployeeAllowance /></Layout>
               </ProtectedRoute>
             } />
 
