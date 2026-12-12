@@ -29,6 +29,98 @@ function pktBounds(dateStr: string) {
 const num = (v: any) => Number(v) || 0;
 const round2 = (v: number) => Math.round(v * 100) / 100;
 
+// --- Stock / Dead Level alerts (inlined copy of src/lib/deadLevel.ts logic;
+// api/ cannot import from src/. Keep thresholds in sync with that file.) ---
+type DeadStatus = 'stockout' | 'belowDead' | 'critical' | 'low' | 'ok' | 'noMovement';
+const DEAD_PRIORITY: Record<DeadStatus, number> =
+  { stockout: 0, belowDead: 1, critical: 2, low: 3, ok: 4, noMovement: 5 };
+
+function bottleSizeMl(p: any): number {
+  const n = parseFloat(String(p?.bottleSize ?? ''));
+  return n > 0 ? n : 30;
+}
+function deadLevelOf(p: any): number | null {
+  const v = p?.minStockLevel ?? p?.lowStockAlert;
+  return v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v);
+}
+function itemUsageQty(item: any, product: any): number {
+  const qty = num(item?.quantity);
+  if (qty <= 0) return 0;
+  const isLiquid = (item?.category || product?.category) === 'e-liquid';
+  if (!isLiquid) return qty;
+  if (item?.saleType === 'full_bottle') {
+    return qty * (num(item?.bottleSize) || (product ? bottleSizeMl(product) : 30));
+  }
+  if (item?.saleType === 'refill') return qty * num(item?.refillAmount);
+  return qty; // legacy e-liquid line: quantity already in ml
+}
+function deadStatusOf(stock: number, deadLevel: number | null,
+  daysLeft: number | null, qty28: number): DeadStatus {
+  if (stock <= 0) return 'stockout';
+  if (deadLevel !== null && stock <= deadLevel) return 'belowDead';
+  if (daysLeft !== null && daysLeft <= 3) return 'critical';
+  if (daysLeft !== null && daysLeft <= 7) return 'low';
+  if (qty28 <= 0) return 'noMovement';
+  return 'ok';
+}
+
+/** Top-10 urgent stock alerts + counts, as of end of report day (nowMs). */
+export function buildStockAlerts(products: any[], sales: any[], nowMs: number) {
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const usage = new Map<string, { qty14: number; qty28: number }>();
+  for (const s of sales) {
+    if (s.paymentMethod === 'return' || !s.saleDate) continue; // credit included
+    const t = new Date(s.saleDate).getTime();
+    if (!Number.isFinite(t) || t > nowMs) continue;
+    const ageDays = (nowMs - t) / 86400000;
+    if (ageDays > 28) continue;
+    const items = Array.isArray(s.items) ? s.items : [];
+    for (const item of items) {
+      if (!item?.productId) continue;
+      const q = itemUsageQty(item, byId.get(item.productId));
+      if (q <= 0) continue;
+      const e = usage.get(item.productId) || { qty14: 0, qty28: 0 };
+      e.qty28 += q;
+      if (ageDays <= 14) e.qty14 += q;
+      usage.set(item.productId, e);
+    }
+  }
+  const rows = products.map((p) => {
+    const isELiquid = p.category === 'e-liquid';
+    const stock = num(p.stockQuantity);
+    const deadLevel = deadLevelOf(p);
+    const { qty14, qty28 } = usage.get(p.id) || { qty14: 0, qty28: 0 };
+    const daily = 0.6 * (qty14 / 14) + 0.4 * (qty28 / 28);
+    const daysLeft = stock <= 0 ? 0 : daily > 0 ? stock / daily : null;
+    return {
+      product: p.name, category: p.category || 'other', stock,
+      unit: isELiquid ? 'ml' : 'pcs', deadLevel, qty28, daily, daysLeft,
+      status: deadStatusOf(stock, deadLevel, daysLeft, qty28),
+      suggestedReorder: Math.max(0, Math.ceil(daily * 14 - stock)),
+    };
+  }).sort((a, b) =>
+    DEAD_PRIORITY[a.status] - DEAD_PRIORITY[b.status] ||
+    (a.daysLeft ?? Infinity) - (b.daysLeft ?? Infinity) ||
+    b.qty28 - a.qty28);
+  const urgent = rows.filter((r) => r.status === 'stockout' ||
+    r.status === 'belowDead' || r.status === 'critical' || r.status === 'low');
+  return {
+    stockAlerts: urgent.slice(0, 10).map((r) => ({
+      product: r.product, category: r.category, stock: r.stock, unit: r.unit,
+      deadLevel: r.deadLevel,
+      daysLeft: r.daysLeft === null ? null : Math.round(r.daysLeft * 10) / 10,
+      avgDailyUse: Math.round(r.daily * 100) / 100,
+      status: r.status, suggestedReorder: r.suggestedReorder,
+    })),
+    stockAlertCounts: {
+      stockout: rows.filter((r) => r.status === 'stockout').length,
+      belowDeadLevel: rows.filter((r) => r.status === 'belowDead').length,
+      critical: rows.filter((r) => r.status === 'critical').length,
+      low: rows.filter((r) => r.status === 'low').length,
+    },
+  };
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
 
@@ -136,6 +228,30 @@ export default async function handler(req: any, res: any) {
       .limit(100);
     if (accountError) throw accountError;
 
+    // Stock / Dead Level alerts as of end of report day (read-only).
+    async function fetchAll(table: string, columns: string,
+      apply: (q: any) => any): Promise<any[]> {
+      const out: any[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await apply(
+          supabase.from(table).select(columns)).range(from, from + 999);
+        if (error) throw error;
+        out.push(...(data || []));
+        if (!data || data.length < 1000) return out;
+      }
+    }
+    const reportEndMs = new Date(endIso).getTime();
+    const since28Iso = new Date(reportEndMs - 28 * 86400000).toISOString();
+    const [products, usageSales] = await Promise.all([
+      fetchAll('products',
+        'id,name,category,stockQuantity,minStockLevel,lowStockAlert,bottleSize',
+        (q) => q.eq('shopId', shopId)),
+      fetchAll('sales', 'paymentMethod,saleDate,items',
+        (q) => q.eq('shopId', shopId).gte('saleDate', since28Iso).lte('saleDate', endIso)),
+    ]);
+    const { stockAlerts, stockAlertCounts } =
+      buildStockAlerts(products, usageSales, reportEndMs);
+
     const cashAccounts = (accounts || [])
       .filter((a: any) => !/receivable|payable/i.test(String(a.name || '')))
       .map((a: any) => ({ name: a.name, type: a.type, balance: num(a.balance) }));
@@ -162,6 +278,8 @@ export default async function handler(req: any, res: any) {
         total: round2(cashTotal),
         accounts: cashAccounts,
       },
+      stockAlerts,
+      stockAlertCounts,
     });
   } catch {
     return res.status(500).json({ error: 'Report query failed' });
