@@ -23,6 +23,8 @@ Naming rule:
 | 10 | `20261212100000_muse_stock_transfer_receivable_payable.sql` | Stock transfer auto receivable/payable at last purchase price, with guarded reversal | Applied live 12 Dec 2026 |
 | 11 | `20261212110000_muse_day_end_cash_reconciliation.sql` | Account Reconciliation: day-end cash reconciliation (submit with difference, adjustment to counted cash) + customer cash exchange | Applied live 12 Dec 2026 |
 | 12 | `20261212120000_muse_allowance_overuse_charge.sql` | Employee Allowance overuse charge at sale price: incremental over portion, stored breakdown, chronological month recalculation | NOT RUN YET |
+| 13 | `20261212130000_muse_admin_only_finance_accounts.sql` | Owner/admin-only finance accounts: accessScope allStaff/adminOnly, Askari/Askeri backfill to adminOnly, cashier RLS/RPC/exchange enforcement | NOT RUN YET |
+| 14 | `20261212140000_muse_allowance_custom_overcharge.sql` | Employee Allowance overuse charge mode: custom Rs90/ml default, admin-changeable or sale price; blank custom coil = sale price, current-month recalculation on mode/rate change | NOT RUN YET |
 
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
