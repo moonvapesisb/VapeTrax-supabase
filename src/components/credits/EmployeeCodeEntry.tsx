@@ -32,6 +32,7 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
 ({ shopId, onClose, onRecorded, isAdmin, onOpenSetup, embedded }) => {
   const [code, setCode] = useState('');
   const [identified, setIdentified] = useState<Identified | null>(null);
+  const [employeeView, setEmployeeView] = useState<'use' | 'usage'>('use');
   const [kind, setKind] = useState<'ml' | 'coil'>('ml');
   const [quantity, setQuantity] = useState<number>(5);
   const [productId, setProductId] = useState('');
@@ -56,6 +57,7 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
 
   const lock = useCallback(() => {
     setIdentified(null); setCode(''); setResult(null);
+    setEmployeeView('use');
     setProductId(''); setProductSearch('');
   }, []);
   // Auto-lock 2 minutes after last interaction while identified.
@@ -176,7 +178,7 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
             </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900">Employee Allowance</h2>
-              <p className="text-slate-500 text-xs">Enter your code to add your ml / coil — stock only, no sale is created</p>
+              <p className="text-slate-500 text-xs">Enter your code to add ml / coil and see only your own usage — stock only, no sale is created</p>
             </div>
           </div>
           {onClose && !embedded && <button onClick={onClose} className="p-2 hover:bg-slate-200 rounded-xl text-slate-400"><X size={20} /></button>}
@@ -231,6 +233,82 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
                     <b>{identified.combined.coilsRemaining} remaining</b></>)}
                 </span>
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button onClick={() => setEmployeeView('use')}
+                  className={cn('py-2.5 rounded-xl text-sm font-bold border',
+                    employeeView === 'use'
+                      ? 'bg-violet-600 text-white border-violet-600'
+                      : 'bg-white text-slate-600 border-slate-200')}>
+                  Use Allowance
+                </button>
+                <button onClick={() => setEmployeeView('usage')}
+                  className={cn('py-2.5 rounded-xl text-sm font-bold border',
+                    employeeView === 'usage'
+                      ? 'bg-violet-600 text-white border-violet-600'
+                      : 'bg-white text-slate-600 border-slate-200')}>
+                  My Usage
+                </button>
+              </div>
+              {employeeView === 'usage' ? (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <span className="block text-slate-400 font-bold uppercase tracking-wider">ml this month</span>
+                      <b className="text-slate-900">{identified.combined.mlUsed}/{identified.combined.mlAllowance}ml used</b>
+                      <span className="block text-slate-600">{identified.combined.mlRemaining}ml remaining
+                        {identified.combined.mlOver > 0 ? ` · ${identified.combined.mlOver}ml over` : ''}</span>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <span className="block text-slate-400 font-bold uppercase tracking-wider">Coil this month</span>
+                      <b className="text-slate-900">{identified.combined.coilsUsed}/{identified.combined.coilLimit} used</b>
+                      <span className="block text-slate-600">{identified.combined.coilsRemaining} remaining
+                        {identified.combined.coilsOver > 0 ? ` · ${identified.combined.coilsOver} over` : ''}</span>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <span className="block text-slate-400 font-bold uppercase tracking-wider">Payable by you</span>
+                      <b className="text-slate-900">{formatCurrency(identified.combined.totalPayable)}</b>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <span className="block text-slate-400 font-bold uppercase tracking-wider">Allowance expense</span>
+                      <b className="text-slate-900">{formatCurrency(identified.combined.allowanceExpenseTotal)}</b>
+                      <span className="block text-slate-600">Non-cash, at weighted-average cost</span>
+                    </div>
+                  </div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    My usage entries — {identified.combined.monthKey} ({identified.combined.entries.length})
+                  </h3>
+                  {identified.combined.entries.length === 0 ? (
+                    <p className="text-sm text-slate-500">No usage entries this month.</p>
+                  ) : (
+                    <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                      {[...identified.combined.entries].reverse().map(entry => (
+                        <div key={entry.id} className="border border-slate-200 rounded-xl px-3 py-2 text-xs">
+                          <p className="font-bold text-slate-900">{entry.dayKey} · {entry.label}</p>
+                          {entry.items.length > 0 && (
+                            <p className="text-slate-600 mt-1">
+                              {entry.items.map(item => `${item.name} · ${item.qtyLabel}`).join(' · ')}
+                            </p>
+                          )}
+                          <p className="text-slate-600 mt-1">
+                            {entry.ml > 0 ? `${entry.ml}ml` : ''}
+                            {entry.ml > 0 && entry.coils > 0 ? ' · ' : ''}
+                            {entry.coils > 0 ? `${entry.coils} coil` : ''}
+                            {entry.amountPayable > 0 ? ` · payable ${formatCurrency(entry.amountPayable)}` : ''}
+                            {entry.allowanceExpenseAmount > 0
+                              ? ` · allowance expense ${formatCurrency(entry.allowanceExpenseAmount)}`
+                              : ''}
+                            {entry.costMissing ? ' · COST MISSING' : ''}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-400">
+                    Only your own usage is shown after your code login. Other employees&apos; usage is admin-only.
+                  </p>
+                </div>
+              ) : (
+              <>
               <div className="grid grid-cols-2 gap-3">
                 <div><label className={labelCls}>Add</label>
                   <select className={inputCls} value={kind} onChange={e => setKind(e.target.value as any)}>
@@ -285,6 +363,8 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
                 className="w-full py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl disabled:opacity-40">
                 {busy ? 'Recording…' : `Add ${quantity}${kind === 'ml' ? 'ml' : ' coil'}`}
               </button>
+              </>
+              )}
               <button onClick={lock}
                 className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl flex items-center justify-center gap-2">
                 <Lock size={16} /> Done / Lock
