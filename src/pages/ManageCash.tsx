@@ -28,15 +28,19 @@ import {
   archiveFinanceAccount,
   canReverseFinanceTransaction,
   createSecondaryBankAccount,
+  financeAccessScope,
   financeAccountClass,
   financeDisplayBalance,
   financeShareScope,
+  FINANCE_ACCESS_SCOPE_LABELS,
   FINANCE_ACCOUNT_CLASS_LABELS,
   FINANCE_ACCOUNT_TYPE_LABELS,
   FINANCE_SHARE_SCOPE_LABELS,
   FINANCE_TX_TYPE_LABELS,
+  isAdminOnlyFinanceAccount,
   isCashOnlineAccount,
   isOverdrawn,
+  redactAdminOnlyAccountText,
   PAYOUT_CATEGORIES,
   recordOpeningBalance,
   recordPayout,
@@ -45,6 +49,7 @@ import {
   transferFunds,
   updateFinanceAccountDetails,
   type ActorMeta,
+  type FinanceAccessScope,
   type FinanceAccountClass,
   type FinanceAccountType,
   type FinanceShareScope,
@@ -258,6 +263,11 @@ const ManageCash: React.FC = () => {
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700">
                   {FINANCE_SHARE_SCOPE_LABELS[scope]}
                 </span>
+                {isAdminOnlyFinanceAccount(acc) && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-800">
+                    {FINANCE_ACCESS_SCOPE_LABELS.adminOnly}
+                  </span>
+                )}
                 {acc.counterpartyShopId && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-cyan-100 text-cyan-700">
                     Inter-shop
@@ -505,7 +515,7 @@ const ManageCash: React.FC = () => {
               <div key={acc.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
                 <p className="font-bold text-slate-700">{acc.name}</p>
                 <p className="text-slate-500">
-                  {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}
+                  {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}{isAdminOnlyFinanceAccount(acc) ? ' · Owner/Admin only' : ''}
                 </p>
                 <p className="text-slate-500">{[acc.bankName, acc.accountNumber].filter(Boolean).join(' · ') || 'No bank details'}</p>
                 <p className="text-slate-400 mt-1">
@@ -575,6 +585,7 @@ const ManageCash: React.FC = () => {
                               <p className="font-semibold text-slate-800 truncate">{acc.name}</p>
                               <p className="text-[11px] text-slate-500">
                                 {FINANCE_ACCOUNT_CLASS_LABELS[cls]} · {FINANCE_SHARE_SCOPE_LABELS[scope]}
+                                {financeAccessScope({ type: acc.type, name: acc.name, accessScope: acc.accessScope }) === 'adminOnly' ? ' · Owner/Admin only' : ''}
                                 {acc.counterpartyShopId ? ' · Inter-shop' : ''}
                               </p>
                             </div>
@@ -721,10 +732,10 @@ const ManageCash: React.FC = () => {
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-slate-600 max-w-xs">
-                        <p className="truncate font-medium text-slate-800">{tx.description || '—'}</p>
+                        <p className="truncate font-medium text-slate-800">{redactAdminOnlyAccountText(tx.description, isAdmin) || '—'}</p>
                         {(tx.paidTo || tx.notes) && (
                           <p className="text-xs text-slate-400 truncate">
-                            {[tx.paidTo ? `To: ${tx.paidTo}` : '', tx.notes || ''].filter(Boolean).join(' · ')}
+                            {[tx.paidTo ? `To: ${redactAdminOnlyAccountText(tx.paidTo, isAdmin)}` : '', redactAdminOnlyAccountText(tx.notes, isAdmin)].filter(Boolean).join(' · ')}
                           </p>
                         )}
                       </td>
@@ -882,6 +893,7 @@ const CreateBankModal: React.FC<{ shopId: string; actor: ActorMeta; onClose: () 
   const [openingBalance, setOpeningBalance] = useState('');
   const [accountClass, setAccountClass] = useState<FinanceAccountClass>('online');
   const [shareScope, setShareScope] = useState<FinanceShareScope>('shopOnly');
+  const [accessScope, setAccessScope] = useState<FinanceAccessScope>('allStaff');
   const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -897,6 +909,7 @@ const CreateBankModal: React.FC<{ shopId: string; actor: ActorMeta; onClose: () 
         openingBalance: openVal,
         accountClass,
         shareScope,
+        accessScope,
         actor,
       });
       toast.success('Account created');
@@ -946,6 +959,15 @@ const CreateBankModal: React.FC<{ shopId: string; actor: ActorMeta; onClose: () 
           Current Liability stay on the side. Shared accounts can be seen/used by the linked shop;
           Only this shop accounts appear in the other shop summary read-only.
         </p>
+        <label className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 cursor-pointer">
+          <input type="checkbox" checked={accessScope === 'adminOnly'}
+            onChange={(e) => setAccessScope(e.target.checked ? 'adminOnly' : 'allStaff')}
+            className="mt-0.5 h-4 w-4 accent-amber-600" />
+          <span>
+            <span className="block text-xs font-black uppercase tracking-wider text-amber-900">Owner/Admin only</span>
+            <span className="block text-[11px] text-amber-800">Cashier login cannot see this account or balance, and cannot select/use it for exchange, expense, transfer, payout or payments.</span>
+          </span>
+        </label>
         <div>
           <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Bank Name (optional)</label>
           <input
@@ -1000,6 +1022,7 @@ const EditAccountModal: React.FC<{ shopId: string; account: FinanceAccountRow; o
   const [accountNumber, setAccountNumber] = useState(account.accountNumber || '');
   const [accountClass, setAccountClass] = useState<FinanceAccountClass>(financeAccountClass(account));
   const [shareScope, setShareScope] = useState<FinanceShareScope>(financeShareScope(account));
+  const [accessScope, setAccessScope] = useState<FinanceAccessScope>(financeAccessScope(account));
   const [saving, setSaving] = useState(false);
   const isSystemAccount = account.type !== 'secondaryBank';
 
@@ -1015,6 +1038,7 @@ const EditAccountModal: React.FC<{ shopId: string; account: FinanceAccountRow; o
         accountNumber: accountNumber || null,
         accountClass,
         shareScope,
+        accessScope,
       });
       toast.success('Account updated');
       onClose();
@@ -1061,9 +1085,22 @@ const EditAccountModal: React.FC<{ shopId: string; account: FinanceAccountRow; o
         </div>
         <p className="text-[11px] text-slate-500">
           {isSystemAccount
-            ? 'Shop Cash and Primary Online classification and sharing are fixed.'
+            ? 'Shop Cash and Primary Online classification, sharing and access are fixed.'
             : 'Only Cash and Online count in totals. Changing to or from Current Liability requires zero balance.'}
         </p>
+        <label className={cn("flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3", isSystemAccount ? "opacity-60" : "cursor-pointer")}>
+          <input type="checkbox" disabled={isSystemAccount} checked={accessScope === 'adminOnly'}
+            onChange={(e) => setAccessScope(e.target.checked ? 'adminOnly' : 'allStaff')}
+            className="mt-0.5 h-4 w-4 accent-amber-600" />
+          <span>
+            <span className="block text-xs font-black uppercase tracking-wider text-amber-900">Owner/Admin only</span>
+            <span className="block text-[11px] text-amber-800">
+              {isSystemAccount
+                ? 'Shop Cash and Primary Online must remain available to cashiers.'
+                : 'Cashier login cannot see this account or balance, and cannot select/use it for exchange, expense, transfer, payout or payments.'}
+            </span>
+          </span>
+        </label>
         <div>
           <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Bank / Wallet Name</label>
           <input
@@ -1227,7 +1264,7 @@ const TransferModal: React.FC<{
           >
             {accounts.map((acc) => (
               <option key={acc.id} value={acc.id}>
-                {acc.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}
+                {acc.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}{isAdminOnlyFinanceAccount(acc) ? ' · Owner/Admin only' : ''}
                 {acc.ownerShopId !== shopId ? ' · Other shop' : ''} (Avail: {formatCurrency(acc.balance)})
               </option>
             ))}
@@ -1244,7 +1281,7 @@ const TransferModal: React.FC<{
               .filter((acc) => acc.id !== fromAccountId)
               .map((acc) => (
                 <option key={acc.id} value={acc.id}>
-                  {acc.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}
+                  {acc.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}{isAdminOnlyFinanceAccount(acc) ? ' · Owner/Admin only' : ''}
                   {acc.ownerShopId !== shopId ? ' · Other shop' : ''} ({formatCurrency(financeDisplayBalance(acc))}{financeAccountClass(acc) === 'currentLiability' ? ' owed' : ''})
                 </option>
               ))}

@@ -15,7 +15,9 @@ import {
   type CustomerRow, type AllowanceProduct,
 } from '../lib/allowances';
 import EmployeeAllowanceSetup from '../components/credits/EmployeeAllowanceSetup';
+import { previewAllowanceEntry, allowanceDashboardSummary } from '../lib/allowanceForm';
 import EmployeeCodeEntry from '../components/credits/EmployeeCodeEntry';
+import AllowanceSummaryCards from '../components/credits/AllowanceSummaryCards';
 
 const inputCls = 'bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 w-full';
 const labelCls = 'text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-1';
@@ -85,8 +87,39 @@ const EmployeeAllowance: React.FC = () => {
     }));
   }, [profiles, sales, manualUsage, month, categories]);
 
+  const overviewSummary = useMemo(() => months.reduce((acc, { profile, month: m }) => {
+    const s = allowanceDashboardSummary(m, profile);
+    return {
+      mlAllowance: acc.mlAllowance + s.mlAllowance,
+      mlUsed: acc.mlUsed + s.mlUsed,
+      mlRemaining: acc.mlRemaining + s.mlRemaining,
+      coilAllowance: acc.coilAllowance + s.coilAllowance,
+      coilsUsed: acc.coilsUsed + s.coilsUsed,
+      coilsRemaining: acc.coilsRemaining + s.coilsRemaining,
+      totalOverMl: acc.totalOverMl + s.totalOverMl,
+      totalOverCoil: acc.totalOverCoil + s.totalOverCoil,
+      overMlCharge: acc.overMlCharge + s.overMlCharge,
+      benefitCoilCharge: acc.benefitCoilCharge + s.benefitCoilCharge,
+      overCoilCharge: acc.overCoilCharge + s.overCoilCharge,
+      totalPriceToPay: acc.totalPriceToPay + s.totalPriceToPay,
+      // Aggregate cards do not claim one rate when employees differ;
+      // each employee card below shows their exact mode/rate.
+      overuseChargeMode: acc.overuseChargeMode,
+      customOverMlRate: acc.customOverMlRate,
+      customOverCoilAmount: acc.customOverCoilAmount,
+    };
+  }, {
+    mlAllowance: 0, mlUsed: 0, mlRemaining: 0,
+    coilAllowance: 0, coilsUsed: 0, coilsRemaining: 0,
+    totalOverMl: 0, totalOverCoil: 0,
+    overMlCharge: 0, benefitCoilCharge: 0, overCoilCharge: 0,
+    totalPriceToPay: 0,
+    overuseChargeMode: 'sale_price' as const,
+    customOverMlRate: null, customOverCoilAmount: null,
+  }), [months]);
+
   const entries = useMemo(() => months.flatMap(({ profile, month: m }) =>
-    m.entries.map(e => ({ ...e, employeeName: profile.employeeName, allowanceId: profile.id })))
+    m.entries.map(e => ({ ...e, employeeName: profile.employeeName, allowanceId: profile.id, overuseChargeMode: profile.overuseChargeMode })))
     .filter(e => !entryEmployee || e.allowanceId === entryEmployee)
     .filter(e => `${e.employeeName} ${e.label}`.toLowerCase().includes(entrySearch.trim().toLowerCase()))
     .sort((a, b) => b.date.getTime() - a.date.getTime()),
@@ -149,6 +182,36 @@ const EmployeeAllowance: React.FC = () => {
     } catch (e: any) { toast.error(friendlyError(e)); }
     finally { setBusy(false); }
   };
+
+  const manualPreview = (() => {
+    if (!usageForm) return null;
+    const profile = profiles.find(p => p.id === usageForm.allowanceId);
+    const product = products.find(p => p.id === usageForm.productId);
+    if (!profile || !product || !(usageForm.quantity > 0)) return null;
+    const formMonth = usageForm.usageDate.slice(0, 7);
+    const base = computeAllowanceMonth(
+      profile, sales.filter(s => s.customerId === profile.customerId),
+      manualUsage.filter(u => u.allowanceId === profile.id && u.id !== usageForm.id),
+      formMonth, categories);
+    return {
+      profile, product, formMonth,
+      preview: previewAllowanceEntry({
+        kind: usageForm.kind, quantity: usageForm.quantity,
+        allowance: usageForm.kind === 'ml' ? base.mlAllowance : base.coilLimit,
+        usedBefore: usageForm.kind === 'ml' ? base.mlUsed : base.coilsUsed,
+        monthChargeBefore: base.totalCharge,
+        employeePaysPerBenefitCoil: profile.coilPrice,
+        pricePerMl: product.pricePerMl, sellingPrice: product.sellingPrice,
+        unitCostPerMl: product.unitCostPerMl, weightedAverageCost: product.costPrice,
+        // Admin manual recording is allowed even for block profiles;
+        // backend charges sale price or the profile's custom amount.
+        overuseMode: 'warn_record',
+        overuseChargeMode: profile.overuseChargeMode,
+        customOverMlRate: profile.customOverMlRate,
+        customOverCoilAmount: profile.customOverCoilAmount,
+      }),
+    };
+  })();
 
   const tabs: Array<{ id: Tab; label: string }> = isAdmin
     ? [
@@ -217,7 +280,7 @@ const EmployeeAllowance: React.FC = () => {
                   <Users size={18} /> Monthly overview — this shop
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Includes manual/code usage and old credit-receipt usage. Payable = amount owed; expense = non-cash at cost.
+                  Includes manual/code usage and old credit-receipt usage. Overuse default is custom Rs 90/ml; admin can change it per employee or choose sale price. Blank custom coil amount means coil sale price. Allowance expense is separate, non-cash at cost.
                 </p>
               </div>
               <div className="flex items-end gap-2">
@@ -234,6 +297,12 @@ const EmployeeAllowance: React.FC = () => {
             {profiles.length === 0 && (
               <p className="text-sm text-slate-500">No employees yet — add one in Employees &amp; Setup first.</p>
             )}
+            {profiles.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-sm font-bold text-slate-900">All employees — {month}</h3>
+                <AllowanceSummaryCards summary={overviewSummary} />
+              </div>
+            )}
             <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3">
               {months.map(({ profile: p, month: m }) => (
                 <div key={p.id} className="border border-slate-200 rounded-2xl p-4 space-y-2">
@@ -244,16 +313,12 @@ const EmployeeAllowance: React.FC = () => {
                       {p.isActive ? 'ACTIVE' : 'INACTIVE'}
                     </span>
                   </div>
+                  <AllowanceSummaryCards compact summary={allowanceDashboardSummary(m, p)} />
                   <p className="text-xs text-slate-600">
-                    ml: {m.mlUsed}/{m.mlAllowance} used · <b>{m.mlRemaining} remaining</b>
-                    {m.mlOver > 0 && <span className="text-rose-600 font-bold"> · {m.mlOver} over</span>}
+                    Credit outstanding {formatCurrency(customers.find(c => c.id === p.customerId)?.creditBalance ?? 0)}
                   </p>
                   <p className="text-xs text-slate-600">
-                    coil: {m.coilsUsed}/{m.coilLimit} used · <b>{m.coilsRemaining} remaining</b>
-                    {m.coilsOver > 0 && <span className="text-rose-600 font-bold"> · {m.coilsOver} over</span>}
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    Payable {formatCurrency(m.totalPayable)} · Allowance expense (non-cash, cost) {formatCurrency(m.allowanceExpenseTotal)}
+                    Allowance expense (non-cash, cost) {formatCurrency(m.allowanceExpenseTotal)}
                     {m.costMissingCount > 0 && (
                       <span className="text-amber-600 font-bold"> · COST MISSING on {m.costMissingCount} entr{m.costMissingCount === 1 ? 'y' : 'ies'}</span>
                     )}
@@ -302,7 +367,13 @@ const EmployeeAllowance: React.FC = () => {
                     {visibleProducts.map(pr => (
                       <option key={pr.id} value={pr.id}>
                         {pr.name} · stock {pr.stockQuantity ?? 0}{usageForm.kind === 'ml' ? 'ml' : ' pc'}
-                        {usageForm.kind === 'coil' ? ` · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}` : ''}
+                        {usageForm.kind === 'coil'
+                          ? profiles.find(p => p.id === usageForm.allowanceId)?.overuseChargeMode === 'custom'
+                            ? ` · over-coil ${profiles.find(p => p.id === usageForm.allowanceId)?.customOverCoilAmount == null ? 'sale price' : `custom ${formatCurrency(profiles.find(p => p.id === usageForm.allowanceId)?.customOverCoilAmount ?? 0)}/coil`} · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}`
+                            : ` · selling price ${formatCurrency(Number(pr.sellingPrice || 0))} · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}`
+                          : profiles.find(p => p.id === usageForm.allowanceId)?.overuseChargeMode === 'custom'
+                            ? ` · custom over-ml ${formatCurrency(profiles.find(p => p.id === usageForm.allowanceId)?.customOverMlRate ?? 0)}/ml`
+                            : ` · refill sale price ${formatCurrency(Number(pr.pricePerMl) > 0 ? Number(pr.pricePerMl) : 100)}/ml`}
                       </option>
                     ))}
                   </select></div>
@@ -310,6 +381,34 @@ const EmployeeAllowance: React.FC = () => {
                   <input className={inputCls} value={usageForm.note}
                     onChange={e => setUsageForm({ ...usageForm, note: e.target.value })} /></div>
               </div>
+              {manualPreview && (
+                <div className="bg-white border border-amber-200 rounded-xl px-3 py-3 text-xs text-slate-600 space-y-1">
+                  <p className="font-bold text-slate-900">
+                    Charge calculation — {manualPreview.profile.employeeName}, {manualPreview.formMonth} (this shop; backend combines linked shops)
+                  </p>
+                  <p>
+                    Allowance {manualPreview.preview.allowance}{usageForm.kind === 'ml' ? 'ml' : ' coil'} ·
+                    used before {manualPreview.preview.usedBefore} · remaining before {manualPreview.preview.remainingBefore}
+                    {manualPreview.preview.overBefore > 0 && <> · already over {manualPreview.preview.overBefore}</>}
+                  </p>
+                  <p>
+                    This entry {manualPreview.preview.quantity} = within {manualPreview.preview.withinQuantity}
+                    {' '}+ over {manualPreview.preview.overQuantity}
+                    {usageForm.kind === 'ml'
+                      ? <> × {formatCurrency(manualPreview.preview.chargeRate)}/ml {manualPreview.preview.overuseChargeMode === 'custom' ? 'custom rate' : `sale price (${manualPreview.product.name})`}</>
+                      : <> × {formatCurrency(manualPreview.preview.chargeRate)} {manualPreview.preview.overuseChargeMode === 'custom' ? 'custom amount' : 'selling price'}</>}
+                    {' '}= over charge {formatCurrency(manualPreview.preview.overCharge)}
+                    {manualPreview.preview.benefitCharge > 0 && <> · benefit charge {formatCurrency(manualPreview.preview.benefitCharge)}</>}
+                  </p>
+                  <p>
+                    Entry charge <b>{formatCurrency(manualPreview.preview.entryCharge)}</b> ·
+                    month charge after <b>{formatCurrency(manualPreview.preview.monthChargeAfter)}</b> ·
+                    remaining after {manualPreview.preview.remainingAfter}
+                    {manualPreview.preview.overAfter > 0 && <> · over after {manualPreview.preview.overAfter}</>} ·
+                    allowance expense at cost {formatCurrency(manualPreview.preview.allowanceExpense)}
+                  </p>
+                </div>
+              )}
               <p className="text-[11px] text-slate-500">
                 Saving deducts stock and records the non-cash Employee Allowance expense at cost.
                 For a coil, expense uses the selected coil product&apos;s weighted-average cost from Products,
@@ -354,7 +453,10 @@ const EmployeeAllowance: React.FC = () => {
                       {' '}· {e.dayKey} · {e.label}
                       {e.ml > 0 && ` · ${e.ml}ml`}
                       {e.coils > 0 && ` · ${e.coils} coil`}
-                      {e.amountPayable > 0 && ` · payable ${formatCurrency(e.amountPayable)}`}
+                      {(e.mlWithin > 0 || e.coilsWithin > 0) && ` · within ${e.ml > 0 ? `${e.mlWithin}ml` : `${e.coilsWithin} coil`}`}
+                      {(e.mlOver > 0 || e.coilsOver > 0) && ` · over ${e.ml > 0 ? `${e.mlOver}ml` : `${e.coilsOver} coil`} × ${formatCurrency(e.chargeRate)}${e.ml > 0 ? `/ml ${e.overuseChargeMode === 'custom' ? 'custom rate' : 'sale price'}` : ` ${e.overuseChargeMode === 'custom' ? 'custom amount' : 'selling price'}`} = ${formatCurrency(e.overCharge)}`}
+                      {e.benefitCharge > 0 && ` · benefit charge ${formatCurrency(e.benefitCharge)}`}
+                      {e.amountPayable > 0 ? ` · total charge ${formatCurrency(e.amountPayable)}` : ' · no employee charge'}
                       {e.allowanceExpenseAmount > 0 && ` · expense ${formatCurrency(e.allowanceExpenseAmount)}`}
                       {e.costMissing && ' · COST MISSING'}
                       {' '}· {e.source === 'manual' ? 'manual/code' : 'receipt'}

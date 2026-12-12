@@ -7,6 +7,7 @@ import toast from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
 import { formatCurrency, cn } from '../lib/utils';
 import { friendlyError } from '../lib/errors';
+import { financeAccessScope, redactAdminOnlyAccountText } from '../lib/financeAccounts';
 import {
   DENOMINATIONS, approveCashReconciliation, cashDifference,
   createCustomerCashExchange, deleteCashReconciliation,
@@ -79,19 +80,25 @@ export const AccountReconciliation: React.FC = () => {
       const [accounts, hist, ex] = await Promise.all([
         fetchReconAccounts(shopId), fetchReconciliations(shopId), fetchExchanges(shopId),
       ]);
-      setCashAccounts(accounts.cashAccounts);
-      setOnlineAccounts(accounts.onlineAccounts);
+      // Defense in depth: SQL 13 already excludes owner-only accounts for
+      // cashiers; filter again so a stale/legacy response cannot leak one.
+      const visible = (a: ReconAccount) => isAdmin ||
+        financeAccessScope({ type: a.type, name: a.name, bankName: a.bankName, accessScope: a.accessScope }) !== 'adminOnly';
+      const cash = accounts.cashAccounts.filter(visible);
+      const online = accounts.onlineAccounts.filter(visible);
+      setCashAccounts(cash);
+      setOnlineAccounts(online);
       setHistory(hist);
       setExchanges(ex);
-      setCashAccountId(prev => prev || accounts.cashAccounts[0]?.id || '');
-      setExCashAccountId(prev => prev || accounts.cashAccounts[0]?.id || '');
-      setExOnlineAccountId(prev => prev || accounts.onlineAccounts[0]?.id || '');
+      setCashAccountId(prev => cash.some(a => a.id === prev) ? prev : cash[0]?.id || '');
+      setExCashAccountId(prev => cash.some(a => a.id === prev) ? prev : cash[0]?.id || '');
+      setExOnlineAccountId(prev => online.some(a => a.id === prev) ? prev : online[0]?.id || '');
     } catch (e) {
       toast.error(friendlyError(e, 'Could not load Account Reconciliation. If this is the first use, Muse SQL 11 must be run in Supabase first.'));
     } finally {
       setLoading(false);
     }
-  }, [shopId]);
+  }, [shopId, isAdmin]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
 
@@ -281,7 +288,7 @@ export const AccountReconciliation: React.FC = () => {
                 <select className={inputCls} value={cashAccountId}
                   onChange={e => setCashAccountId(e.target.value)}>
                   {cashAccounts.map(a => (
-                    <option key={a.id} value={a.id}>{a.name} — {rs(a.balance)}</option>
+                    <option key={a.id} value={a.id}>{a.name} — {rs(a.balance)}{financeAccessScope({ type: a.type, name: a.name, accessScope: a.accessScope }) === 'adminOnly' ? ' · Owner/Admin only' : ''}</option>
                   ))}
                 </select>
               </div>
@@ -459,7 +466,7 @@ export const AccountReconciliation: React.FC = () => {
                 <select className={inputCls} value={exCashAccountId}
                   onChange={e => setExCashAccountId(e.target.value)}>
                   {cashAccounts.map(a => (
-                    <option key={a.id} value={a.id}>{a.name} — {rs(a.balance)}</option>
+                    <option key={a.id} value={a.id}>{a.name} — {rs(a.balance)}{financeAccessScope({ type: a.type, name: a.name, accessScope: a.accessScope }) === 'adminOnly' ? ' · Owner/Admin only' : ''}</option>
                   ))}
                 </select>
               </div>
@@ -469,7 +476,7 @@ export const AccountReconciliation: React.FC = () => {
                   onChange={e => setExOnlineAccountId(e.target.value)}>
                   {onlineAccounts.map(a => (
                     <option key={a.id} value={a.id}>
-                      {a.name} — {rs(a.balance)}{a.isOwnShop ? '' : ' (shared, other shop)'}
+                      {a.name} — {rs(a.balance)}{a.isOwnShop ? '' : ' (shared, other shop)'}{financeAccessScope({ type: a.type, name: a.name, bankName: a.bankName, accessScope: a.accessScope }) === 'adminOnly' ? ' · Owner/Admin only' : ''}
                     </option>
                   ))}
                 </select>
@@ -567,7 +574,7 @@ export const AccountReconciliation: React.FC = () => {
                   </div>
                   <p className="text-xs text-slate-500">
                     {new Date(ex.occurredAt).toLocaleString('en-PK', { timeZone: 'Asia/Karachi' })}
-                    {' · '}{ex.cashAccountName} ↔ {ex.onlineAccountName}
+                    {' · '}{redactAdminOnlyAccountText(ex.cashAccountName, isAdmin)} ↔ {redactAdminOnlyAccountText(ex.onlineAccountName, isAdmin)}
                     {ex.customerName ? ` · ${ex.customerName}` : ''}
                     {ex.feeAmount !== 0 ? ` · fee ${signed(ex.feeAmount)}` : ''}
                     {ex.actorName ? ` · by ${ex.actorName}` : ''}
@@ -612,7 +619,7 @@ export const AccountReconciliation: React.FC = () => {
               <div key={h.id} className="rounded-2xl border border-slate-100 bg-slate-50 p-3 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <b className="text-slate-800">
-                    {h.businessDate} · {h.accountName || 'Shop Cash'}
+                    {h.businessDate} · {redactAdminOnlyAccountText(h.accountName, isAdmin) || 'Shop Cash'}
                   </b>
                   <span className={cn('text-xs font-extrabold uppercase',
                     h.status === 'approved' && 'text-emerald-600',
@@ -693,6 +700,7 @@ export const AccountReconciliation: React.FC = () => {
                 <p className="font-bold text-slate-800">{a.name}</p>
                 <p className="text-2xl font-extrabold text-slate-900 tabular-nums">{rs(a.balance)}</p>
                 <p className="text-xs text-slate-500">
+                  {financeAccessScope({ type: a.type, name: a.name, bankName: a.bankName, accessScope: a.accessScope }) === 'adminOnly' ? 'Owner/Admin only · ' : ''}
                   {a.isOwnShop ? 'This shop' : 'Shared — other shop'}
                   {a.shareScope === 'sharedLinked' ? ' · Shared/linked' : ' · Only this shop'}
                   {a.bankName ? ` · ${a.bankName}` : ''}
@@ -707,7 +715,7 @@ export const AccountReconciliation: React.FC = () => {
               <div key={a.id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4">
                 <p className="font-bold text-slate-800">{a.name}</p>
                 <p className="text-2xl font-extrabold text-slate-900 tabular-nums">{rs(a.balance)}</p>
-                <p className="text-xs text-slate-500">Cash · this shop</p>
+                <p className="text-xs text-slate-500">Cash · this shop{financeAccessScope({ type: a.type, name: a.name, accessScope: a.accessScope }) === 'adminOnly' ? ' · Owner/Admin only' : ''}</p>
               </div>
             ))}
           </div>

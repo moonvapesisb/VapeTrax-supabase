@@ -15,7 +15,6 @@ import {
   Calendar,
   Landmark,
   ArrowRight,
-  Building2,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -63,7 +62,7 @@ import { parseBottleSizeMl } from '../lib/bottles';
 
 // Use aggregations for historical trends
 import { useDashboardAggregations, useDateRangeRows, DateRangeQuery } from '../hooks/useDashboardAggregations';
-import { buildDashboardTrend, computeDashboardFinanceTotals, computeDashboardPeriodMetrics } from '../lib/dashboardTotals';
+import { buildDashboardTrend, buildDashboardSaleDetails, computeDashboardFinanceTotals, computeDashboardPeriodMetrics, DASHBOARD_TREND_SERIES, type DashboardSaleDetail, type DashboardTrendSeries } from '../lib/dashboardTotals';
 import { fetchBills, billBalance, fetchInventoryExpenseIds } from '../lib/bills';
 
 // Every row of the selected range is read page by page (the shop has more than 1000 sales).
@@ -96,31 +95,32 @@ const Dashboard: React.FC = () => {
 
   const financeAccountsRaw = useLiveQuery(() => db.financeAccounts.toArray(), []);
   const financeTransactionsRaw = useLiveQuery(() => db.financeTransactions.toArray(), []);
-  const linkedSummariesRaw = useLiveQuery(() => db.linkedShopSummaries.toArray(), []);
   const queueOpsRaw = useLiveQuery(() => db.syncQueue.toArray(), []);
 
   const {
-    linkedSummaries,
-    shopLabelById,
-    combinedTotals,
     mismatches: financeMismatches,
     ownCashAccount,
     ownPrimaryAccount,
-    accessibleBanks,
+    accessibleBanks: accessibleBanksAll,
   } = React.useMemo(
     () =>
       summarizeVisibleFinanceView({
-        accounts: financeAccountsRaw || [],
+        accounts: (financeAccountsRaw || []).filter((a: any) => a.ownerShopId === shopId),
         transactions: financeTransactionsRaw || [],
-        linkedSummaries: linkedSummariesRaw || [],
+        linkedSummaries: [],
         queueOps: queueOpsRaw || [],
         shopId: shopId || '',
         isAdmin,
       }),
-    [financeAccountsRaw, financeTransactionsRaw, linkedSummariesRaw, queueOpsRaw, shopId, isAdmin],
+    [financeAccountsRaw, financeTransactionsRaw, queueOpsRaw, shopId, isAdmin],
   );
 
   const [seeding, setSeeding] = React.useState(false);
+  const [trendSeries, setTrendSeries] = React.useState<DashboardTrendSeries[]>(['revenue', 'cash']);
+  const [selectedBucketKey, setSelectedBucketKey] = React.useState<string | null>(null);
+  const [expandedSaleId, setExpandedSaleId] = React.useState<string | null>(null);
+  const toggleTrendSeries = (key: DashboardTrendSeries) => setTrendSeries(prev =>
+    prev.includes(key) ? (prev.length > 1 ? prev.filter(k => k !== key) : prev) : [...prev, key]);
   const [activePeriod, setActivePeriod] = React.useState<'daily' | 'weekly' | 'monthly' | 'custom'>('daily');
   const [startDateStr, setStartDateStr] = React.useState('');
   const [endDateStr, setEndDateStr] = React.useState('');
@@ -266,13 +266,21 @@ const Dashboard: React.FC = () => {
     .reduce((acc, c) => acc + (Number(c.amount) || 0), 0);
   const periodExpenseTotal = metrics.totalExpense;
   const financeTotals = computeDashboardFinanceTotals(
-    financeAccountsRaw || [], linkedSummariesRaw || [], shopId || '',
+    financeAccountsRaw || [], [], shopId || '', isAdmin,
   );
+  const ownOtherAccounts = accessibleBanksAll.filter(b => b.ownerShopId === shopId);
+  const ownOtherAccountsTotal = ownOtherAccounts.reduce((sum, b) => sum + (Number(b.balance) || 0), 0);
+  const saleDetailsByBucket = buildDashboardSaleDetails(periodSales, activePeriod, products);
+  const selectedBucket = trend.buckets.find(b => b.key === selectedBucketKey) || null;
+  const selectedBucketSales = selectedBucket ? (saleDetailsByBucket.get(selectedBucket.key) || []) : [];
+  const recentSales = [...saleDetailsByBucket.values()].flat()
+    .sort((a, b) => b.date.getTime() - a.date.getTime()).slice(0, 20);
+  const customerNameById = new Map((customers || []).map((c: any) => [String(c.id), String(c.name || '')]));
   const customerReceivable = (customers || []).reduce(
     (sum: number, c: any) => sum + Math.max(0, Number(c.creditBalance) || 0), 0,
   );
-  const receivableTotal = financeTotals.receivableAccountsTotal + customerReceivable;
-  const payableTotal = financeTotals.payableAccountsTotal + (vendorPayable || 0);
+  const receivableTotal = financeTotals.receivableAccounts + customerReceivable;
+  const payableTotal = financeTotals.payableAccounts + (vendorPayable || 0);
   const trendTitle = activePeriod === 'daily'
     ? 'Sales & Customer Trend — Today by Hour (PKT)'
     : activePeriod === 'weekly'
@@ -407,11 +415,11 @@ const Dashboard: React.FC = () => {
         {isAdmin && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             {[
-              { title: 'Cash Total', value: financeTotals.cashTotal, detail: `This shop ${formatCurrency(financeTotals.ownCash)} · Other shop ${formatCurrency(financeTotals.otherCash)}`, cls: 'border-l-emerald-500' },
-              { title: 'Online Total', value: financeTotals.onlineTotal, detail: `This shop ${formatCurrency(financeTotals.ownOnline)} · Other shop ${formatCurrency(financeTotals.otherOnline)}`, cls: 'border-l-cyan-500' },
-              { title: 'Cash + Online Total', value: financeTotals.cashOnlineTotal, detail: `This shop ${formatCurrency(financeTotals.ownCashOnline)} · Other shop ${formatCurrency(financeTotals.otherCashOnline)}`, cls: 'border-l-violet-600' },
-              { title: 'Receivable Total', value: receivableTotal, detail: `Inter-shop/other assets ${formatCurrency(financeTotals.receivableAccountsTotal)} (this ${formatCurrency(financeTotals.ownReceivableAccounts)} · other ${formatCurrency(financeTotals.otherReceivableAccounts)}) + customer credit this shop ${formatCurrency(customerReceivable)}`, cls: 'border-l-amber-500' },
-              { title: 'Payable Total', value: payableTotal, detail: `Inter-shop/current liabilities owed ${formatCurrency(financeTotals.payableAccountsTotal)} (this ${formatCurrency(financeTotals.ownPayableAccounts)} · other ${formatCurrency(financeTotals.otherPayableAccounts)}) + vendor open bills this shop ${vendorPayable == null ? 'loading…' : formatCurrency(vendorPayable)}${vendorPayableError ? ` · bills error: ${vendorPayableError}` : ''}`, cls: 'border-l-rose-500' },
+              { title: 'Cash Total — This Shop', value: financeTotals.cash, detail: 'Own Cash-class accounts only', cls: 'border-l-emerald-500' },
+              { title: 'Online Total — This Shop', value: financeTotals.online, detail: 'Own Online-class accounts only, incl. Askari', cls: 'border-l-cyan-500' },
+              { title: 'Cash + Online — This Shop', value: financeTotals.cashOnline, detail: 'No other-shop or consolidated accounts', cls: 'border-l-violet-600' },
+              { title: 'Receivable Total — This Shop', value: receivableTotal, detail: `Inter-shop/other assets ${formatCurrency(financeTotals.receivableAccounts)} + customer credit ${formatCurrency(customerReceivable)}`, cls: 'border-l-amber-500' },
+              { title: 'Payable Total — This Shop', value: payableTotal, detail: `Inter-shop/current liabilities owed ${formatCurrency(financeTotals.payableAccounts)} + vendor open bills ${vendorPayable == null ? 'loading…' : formatCurrency(vendorPayable)}${vendorPayableError ? ` · bills error: ${vendorPayableError}` : ''}`, cls: 'border-l-rose-500' },
             ].map(card => (
               <div key={card.title} className={cn('glass-card p-5 border-l-4', card.cls)}>
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{card.title}</p>
@@ -421,23 +429,8 @@ const Dashboard: React.FC = () => {
             ))}
           </div>
         )}
-        {isAdmin && <p className="text-[11px] text-slate-400 px-1">Customer receivable and vendor payable components are this shop only; linked-shop summary does not yet expose the other shop’s customer/vendor subledgers. Inter-shop receivable/payable are both shops.</p>}
 
         <div className={cn("grid grid-cols-1 gap-4", isAdmin ? "md:grid-cols-2 lg:grid-cols-4" : "max-w-sm")}>
-          {isAdmin && (
-            <div className="glass-card p-5 border-l-4 border-l-violet-600">
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Both Shops Cash + Online Total</p>
-              <p className="text-2xl font-black text-slate-900 mt-1">{formatCurrency(combinedTotals.bothShopsCashOnlineTotal)}</p>
-              <p className="text-[11px] text-slate-500 mt-2">
-                This shop {formatCurrency(combinedTotals.ownShopCashOnlineTotal)}
-                {' '}· Other shop {formatCurrency(combinedTotals.otherShopCashOnlineTotal)}
-                <br />
-                Assets excluded {formatCurrency(combinedTotals.ownOtherCurrentAssetTotal + combinedTotals.otherOtherCurrentAssetTotal)}
-                {' '}· Liabilities owed excluded {formatCurrency(combinedTotals.ownCurrentLiabilityTotal + combinedTotals.otherCurrentLiabilityTotal)}
-              </p>
-            </div>
-          )}
-
           {ownCashAccount && (
             <div className="glass-card p-5 border-l-4 border-l-emerald-500">
               <div className="flex items-center justify-between gap-2">
@@ -478,9 +471,9 @@ const Dashboard: React.FC = () => {
             <div className="glass-card p-5 border-l-4 border-l-amber-500">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Other Cash / Online Accounts ({accessibleBanks.length})
+                  Other Cash / Online Accounts — This Shop ({ownOtherAccounts.length})
                 </p>
-                {accessibleBanks.some((b) => isOverdrawn(b)) && (
+                {ownOtherAccounts.some((b) => isOverdrawn(b)) && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-100 text-rose-700">
                     Overdrawn
                   </span>
@@ -488,22 +481,18 @@ const Dashboard: React.FC = () => {
               </div>
               <p className={cn(
                 "text-2xl font-black mt-1",
-                combinedTotals.accessibleBanks < 0 ? "text-rose-600" : "text-slate-900",
+                ownOtherAccountsTotal < 0 ? "text-rose-600" : "text-slate-900",
               )}>
-                {formatCurrency(combinedTotals.accessibleBanks)}
+                {formatCurrency(ownOtherAccountsTotal)}
               </p>
               <div className="text-[11px] text-slate-500 mt-2 space-y-1">
-                {accessibleBanks.length ? (
-                  accessibleBanks.slice(0, 3).map((b) => (
+                {ownOtherAccounts.length ? (
+                  ownOtherAccounts.slice(0, 3).map((b) => (
                     <div key={b.id} className="flex items-center justify-between gap-2 truncate">
                       <span className="truncate">
                         {b.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(b)]}
                         {' '}· {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(b)]}
-                        {b.ownerShopId !== shopId && (
-                          <span className="text-indigo-700 font-semibold">
-                            {' '}· Other shop ({shopLabelById.get(b.ownerShopId) ?? b.ownerShopId.slice(0, 8)})
-                          </span>
-                        )}
+                        {b.accessScope === 'adminOnly' ? ' · Owner/Admin only' : ''}
                       </span>
                       <span className={cn("font-semibold shrink-0", isOverdrawn(b) && "text-rose-600")}>
                         {formatCurrency(b.balance)}
@@ -518,51 +507,6 @@ const Dashboard: React.FC = () => {
           )}
         </div>
 
-        {isAdmin && linkedSummaries.length > 0 && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {linkedSummaries.map((branch) => (
-              <div key={branch.shopId} className="glass-card p-4 flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                    <Building2 size={14} className="text-violet-600" />
-                    {branch.shopName}
-                  </span>
-                  <span className="text-[10px] font-semibold text-slate-400">
-                    As of {new Date(branch.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </span>
-                </div>
-                <div className="bg-emerald-50 rounded-xl p-2.5 text-xs">
-                  <span className="text-slate-500 font-semibold">Cash + Online Total</span>
-                  <p className="font-black text-lg mt-0.5 text-slate-900">
-                    {formatCurrency(branch.cashOnlineTotal ?? branch.shopCashBalance + branch.primaryOnlineBalance)}
-                  </p>
-                </div>
-                <div className="text-[11px] text-slate-500 space-y-1 max-h-32 overflow-y-auto">
-                  {branch.accounts?.length ? branch.accounts.map((acc) => {
-                    const cls = financeAccountClass({
-                      type: acc.type, name: acc.name,
-                      accountClass: acc.accountClass, shareScope: acc.shareScope,
-                    });
-                    return (
-                      <div key={acc.id} className="flex items-center justify-between gap-2">
-                        <span className="truncate">{acc.name} · {FINANCE_ACCOUNT_CLASS_LABELS[cls]}</span>
-                        <span className="font-semibold text-slate-700 shrink-0">
-                          {formatCurrency(cls === 'currentLiability' ? Math.abs(acc.balance) : acc.balance)}
-                          {cls === 'currentLiability' ? ' owed' : ''}
-                        </span>
-                      </div>
-                    );
-                  }) : (
-                    <>
-                      <div className="flex justify-between"><span>Shop Cash</span><strong>{formatCurrency(branch.shopCashBalance)}</strong></div>
-                      <div className="flex justify-between"><span>{branch.primaryOnlineName}</span><strong>{formatCurrency(branch.primaryOnlineBalance)}</strong></div>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* KPI Section */}
@@ -601,18 +545,36 @@ const Dashboard: React.FC = () => {
               </div>
             </div>
           </div>
+          <div className="flex flex-wrap items-center gap-2 mb-4" aria-label="Graph series">
+            <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mr-1">Graph:</span>
+            {DASHBOARD_TREND_SERIES.map(series => (
+              <button key={series.key} type="button" aria-pressed={trendSeries.includes(series.key)}
+                onClick={() => toggleTrendSeries(series.key)}
+                className={cn('px-3 py-1.5 rounded-full text-xs font-bold border transition-colors',
+                  trendSeries.includes(series.key) ? 'bg-violet-600 border-violet-600 text-white' : 'bg-white border-slate-200 text-slate-500 hover:border-violet-300')}>
+                {series.label}
+              </button>
+            ))}
+            <span className="text-[11px] text-slate-400 ml-1">Click a bar, point or table row for sale detail</span>
+          </div>
           <div className="h-[350px] w-full">
             <ResponsiveContainer width="100%" height="100%" minHeight={0} minWidth={0}>
-              <ComposedChart data={trend.buckets}>
+              <ComposedChart data={trend.buckets} onClick={(state: any) => {
+                  const key = state?.activePayload?.[0]?.payload?.key;
+                  if (key) { setSelectedBucketKey(key); setExpandedSaleId(null); }
+                }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
                 <XAxis dataKey="label" stroke="#94a3b8" fontSize={10} tickLine={false} axisLine={false} dy={10} interval="preserveStartEnd" />
                 <YAxis yAxisId="revenue" stroke="#94a3b8" fontSize={10} tickLine={false} axisLine={false} tickFormatter={(value) => `${value / 1000}k`} />
                 <YAxis yAxisId="count" orientation="right" stroke="#c026d3" fontSize={10} tickLine={false} axisLine={false} allowDecimals={false} />
                 <Tooltip contentStyle={{ backgroundColor: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
                 <Legend />
-                <Bar yAxisId="revenue" dataKey="revenue" name="Sale revenue (Rs)" fill="#3b82f6" radius={[4, 4, 0, 0]} />
-                <Line yAxisId="count" type="monotone" dataKey="transactions" name="Transactions" stroke="#e879f9" strokeWidth={3} dot={false} />
-                <Line yAxisId="count" type="monotone" dataKey="distinctCustomers" name="Named customers" stroke="#059669" strokeWidth={3} dot={false} />
+                {trendSeries.includes('revenue') && <Bar yAxisId="revenue" dataKey="revenue" name="Sale (Rs)" fill="#3b82f6" radius={[4, 4, 0, 0]} cursor="pointer" />}
+                {trendSeries.includes('cash') && <Line yAxisId="revenue" type="monotone" dataKey="cash" name="Cash (Rs)" stroke="#059669" strokeWidth={3} dot={{ r: 3 }} />}
+                {trendSeries.includes('online') && <Line yAxisId="revenue" type="monotone" dataKey="online" name="Online (Rs)" stroke="#0891b2" strokeWidth={3} dot={{ r: 3 }} />}
+                {trendSeries.includes('credit') && <Line yAxisId="revenue" type="monotone" dataKey="credit" name="Credit (Rs)" stroke="#db2777" strokeWidth={3} dot={{ r: 3 }} />}
+                {trendSeries.includes('transactions') && <Line yAxisId="count" type="monotone" dataKey="transactions" name="Transactions" stroke="#e879f9" strokeWidth={3} dot={{ r: 3 }} />}
+                {trendSeries.includes('distinctCustomers') && <Line yAxisId="count" type="monotone" dataKey="distinctCustomers" name="Customers" stroke="#7c3aed" strokeWidth={3} dot={{ r: 3 }} />}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
@@ -627,7 +589,8 @@ const Dashboard: React.FC = () => {
               </tr></thead>
               <tbody>
                 {trend.buckets.filter(b => b.transactions || b.returnTransactions).map(b => (
-                  <tr key={b.key} className="border-t border-slate-100">
+                  <tr key={b.key} onClick={() => { setSelectedBucketKey(b.key); setExpandedSaleId(null); }}
+                    className={cn('border-t border-slate-100 cursor-pointer hover:bg-violet-50', selectedBucketKey === b.key && 'bg-violet-50')}>
                     <td className="py-2 pr-3 font-bold text-slate-700">{b.label}</td>
                     <td className="py-2 pr-3 text-right">{formatCurrency(b.revenue)}</td>
                     <td className="py-2 pr-3 text-right">{formatCurrency(b.cash)}</td>
@@ -653,6 +616,51 @@ const Dashboard: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {selectedBucket && (
+        <section className="glass-card p-6" aria-label="Selected trend sale detail">
+          <div className="flex flex-wrap items-center gap-3 mb-4">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">Sale Detail — {selectedBucket.label}</h3>
+              <p className="text-xs text-slate-500">
+                {selectedBucketSales.length} receipt{selectedBucketSales.length === 1 ? '' : 's'} · Sale {formatCurrency(selectedBucket.revenue)} · Cash {formatCurrency(selectedBucket.cash)} · Online {formatCurrency(selectedBucket.online)} · Credit {formatCurrency(selectedBucket.credit)} · Returns {formatCurrency(selectedBucket.returns)}
+              </p>
+            </div>
+            <button type="button" onClick={() => setSelectedBucketKey(null)} className="ml-auto text-xs font-bold text-slate-400 hover:text-rose-500">Close</button>
+          </div>
+          {selectedBucketSales.length ? (
+            <div className="space-y-2">
+              {selectedBucketSales.map(sale => (
+                <SaleDetailRow key={sale.id} sale={sale} isAdmin={isAdmin}
+                  customerName={sale.customerName || (sale.customerId ? customerNameById.get(sale.customerId) : '') || 'Walk-in'}
+                  expanded={expandedSaleId === sale.id}
+                  onToggle={() => setExpandedSaleId(expandedSaleId === sale.id ? null : sale.id)} />
+              ))}
+            </div>
+          ) : <p className="text-sm text-slate-400">No sales in this {activePeriod === 'daily' ? 'hour' : 'day'}.</p>}
+        </section>
+      )}
+
+      <section className="glass-card p-6" aria-label="Recent sale detail">
+        <div className="flex items-center gap-3 mb-4">
+          <ShoppingCart className="text-violet-600" size={20} />
+          <div>
+            <h3 className="text-lg font-bold text-slate-900">Sale Detail</h3>
+            <p className="text-xs text-slate-500">Latest receipts in the selected period — click a sale to see what was sold.</p>
+          </div>
+        </div>
+        {recentSales.length ? (
+          <div className="space-y-2">
+            {recentSales.map(sale => (
+              <SaleDetailRow key={`recent-${sale.id}`} sale={sale} isAdmin={isAdmin}
+                customerName={sale.customerName || (sale.customerId ? customerNameById.get(sale.customerId) : '') || 'Walk-in'}
+                expanded={expandedSaleId === `recent-${sale.id}`}
+                onToggle={() => setExpandedSaleId(expandedSaleId === `recent-${sale.id}` ? null : `recent-${sale.id}`)} />
+            ))}
+          </div>
+        ) : <p className="text-sm text-slate-400">No sales in the selected period.</p>}
+      </section>
+
       {/* Footer Badge */}
       <div className="flex justify-center pt-4">
         <div className="bg-gradient-to-r from-violet-600 to-fuchsia-600 p-[1px] rounded-full shadow-lg shadow-violet-600/20">
@@ -661,6 +669,62 @@ const Dashboard: React.FC = () => {
           </div>
         </div>
       </div>
+    </div>
+  );
+};
+
+
+const SaleDetailRow: React.FC<{
+  sale: DashboardSaleDetail; customerName: string; isAdmin: boolean;
+  expanded: boolean; onToggle: () => void;
+}> = ({ sale, customerName, isAdmin, expanded, onToggle }) => {
+  const payment = sale.paymentMethod === 'split'
+    ? `Split · Cash ${formatCurrency(sale.split.cash)} · Online ${formatCurrency(sale.split.online)} · Credit ${formatCurrency(sale.split.credit)}`
+    : sale.paymentMethod.charAt(0).toUpperCase() + sale.paymentMethod.slice(1);
+  const when = sale.date.toLocaleString('en-GB', {
+    timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true,
+  });
+  return (
+    <div className="rounded-2xl border border-slate-100 overflow-hidden">
+      <button type="button" onClick={onToggle} aria-expanded={expanded}
+        className="w-full flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-left hover:bg-violet-50 transition-colors">
+        <span className="text-xs font-bold text-slate-500">{when} PKT</span>
+        <span className="text-xs font-black text-slate-800">{sale.receipt}</span>
+        <span className="text-xs font-semibold text-slate-600">{customerName}</span>
+        <span className={cn('px-2 py-0.5 rounded-full text-[10px] font-black uppercase',
+          sale.isReturn ? 'bg-rose-100 text-rose-700' : sale.isCredit ? 'bg-fuchsia-100 text-fuchsia-700' : 'bg-emerald-100 text-emerald-700')}>
+          {sale.isReturn ? 'Return' : payment}
+        </span>
+        <span className="ml-auto text-sm font-black text-slate-900">{formatCurrency(sale.total)}</span>
+        {isAdmin && <span className="text-[11px] text-slate-500">COGS {formatCurrency(sale.cogs)} · Profit {formatCurrency(sale.profit)}</span>}
+        <span className="text-violet-600 text-xs font-bold">{expanded ? 'Hide items' : 'What was sold?'}</span>
+      </button>
+      {expanded && (
+        <div className="border-t border-slate-100 bg-slate-50/60 px-4 py-3">
+          {sale.items.length ? (
+            <table className="w-full text-xs">
+              <thead><tr className="text-left text-slate-400 uppercase tracking-wider">
+                <th className="py-1 pr-3">Item sold</th><th className="py-1 pr-3">Quantity</th>
+                <th className="py-1 pr-3 text-right">Unit price</th><th className="py-1 pr-3 text-right">Line total</th>
+                {isAdmin && <><th className="py-1 pr-3 text-right">COGS</th><th className="py-1 text-right">Profit</th></>}
+              </tr></thead>
+              <tbody>
+                {sale.items.map((item, i) => (
+                  <tr key={`${sale.id}-${i}`} className="border-t border-slate-100">
+                    <td className="py-2 pr-3 font-semibold text-slate-700">{item.name}</td>
+                    <td className="py-2 pr-3">{item.qtyLabel}</td>
+                    <td className="py-2 pr-3 text-right">{formatCurrency(item.unitPrice)}</td>
+                    <td className="py-2 pr-3 text-right font-bold">{formatCurrency(item.lineTotal)}</td>
+                    {isAdmin && <><td className="py-2 pr-3 text-right">{formatCurrency(item.cogs)}</td><td className="py-2 text-right">{formatCurrency(item.profit)}</td></>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : <p className="text-xs text-slate-400">No item detail stored on this receipt.</p>}
+          <p className="text-[11px] text-slate-500 mt-2">Payment: {payment} · Receipt total {formatCurrency(sale.total)}</p>
+        </div>
+      )}
     </div>
   );
 };

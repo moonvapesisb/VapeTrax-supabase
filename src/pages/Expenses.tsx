@@ -33,6 +33,7 @@ import {
 } from '../lib/bills';
 import {
   canPayFromFinanceAccount,
+  canSeeFinanceAccount,
   deleteExpenseWithAccount,
   recordExpenseWithAccount,
   updateExpenseWithAccount,
@@ -69,8 +70,12 @@ const Expenses: React.FC = () => {
   }, [expensesRaw]);
 
   const accountById = useMemo(
-    () => new Map<string, FinanceAccountRow>((allAccounts || []).map((a) => [a.id, a])),
-    [allAccounts],
+    () => new Map<string, FinanceAccountRow>(
+      (allAccounts || [])
+        .filter((a) => !!shopId && canSeeFinanceAccount(a, shopId, !isCashier))
+        .map((a) => [a.id, a]),
+    ),
+    [allAccounts, shopId, isCashier],
   );
 
   const writableAccounts = useMemo(() => {

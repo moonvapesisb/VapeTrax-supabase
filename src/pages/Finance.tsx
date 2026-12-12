@@ -24,7 +24,8 @@ const FINANCE_FUNCTIONS = [
 ] as const;
 
 const Finance: React.FC = () => {
-  const { shopId } = useAuth();
+  const { shopId, userRole } = useAuth();
+  const isAdmin = userRole === 'admin';
   const [fn, setFn] = useState<string>('forecasting');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +115,9 @@ const Finance: React.FC = () => {
 
         const accounts = (accRes.data ?? []).filter((a: any) => {
           if (a.isArchived) return false;
+          if (!isAdmin && (a.accessScope === 'adminOnly' ||
+            (a.type !== 'shopCash' && a.type !== 'primaryOnline' &&
+              /(askari|askeri)/i.test(`${a.name ?? ''} ${a.bankName ?? ''}`)))) return false;
           const cls = a.accountClass ||
             (a.type === 'shopCash' ? 'cash'
               : a.type === 'primaryOnline' ? 'online'
