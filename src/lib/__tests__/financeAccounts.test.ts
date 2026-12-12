@@ -18,6 +18,9 @@ import {
   financeAccountClass,
   financeDisplayBalance,
   financeShareScope,
+  financeAccessScope,
+  isAdminOnlyFinanceAccount,
+  redactAdminOnlyAccountText,
   deriveAccountBalance,
   reapplyOptimisticLocalOp,
   reconcileFinanceAccounts,
@@ -725,4 +728,34 @@ test('update account rollback/reapply preserves classification and scope', async
   await reapplyOptimisticLocalOp(mem.queue.get(9)!, mem.store);
   assert.equal(mem.accounts.get('acc-1')?.accountClass, 'otherCurrentAsset');
   assert.equal(mem.accounts.get('acc-1')?.shareScope, 'shopOnly');
+});
+
+
+test('owner/admin-only access scope: stored value, system force, Askari fallback', () => {
+  assert.equal(financeAccessScope({ type: 'secondaryBank', name: 'Askari Bank Barakahu' }), 'adminOnly');
+  assert.equal(financeAccessScope({ type: 'secondaryBank', name: 'Bank', bankName: 'Askeri' }), 'adminOnly');
+  assert.equal(financeAccessScope({ type: 'secondaryBank', name: 'Askari Bank', accessScope: 'allStaff' }), 'allStaff');
+  assert.equal(financeAccessScope({ type: 'secondaryBank', name: 'Owner Wallet', accessScope: 'adminOnly' }), 'adminOnly');
+  assert.equal(financeAccessScope({ type: 'shopCash', name: 'Shop Cash', accessScope: 'adminOnly' }), 'allStaff');
+  assert.equal(financeAccessScope({ type: 'primaryOnline', name: 'Primary Online', accessScope: 'adminOnly' }), 'allStaff');
+  assert.equal(financeAccessScope({ type: 'secondaryBank', name: 'Easypaisa' }), 'allStaff');
+
+  const askari = makeAccount({
+    id: 'askari', name: 'Askari Bank Barakahu', type: 'secondaryBank',
+    accountClass: 'online', shareScope: 'shopOnly', accessScope: 'adminOnly', balance: 200,
+  });
+  assert.equal(isAdminOnlyFinanceAccount(askari), true);
+  assert.equal(canSeeFinanceAccount(askari, 'shop-a', false), false);
+  assert.equal(canWriteFinanceAccount(askari, 'shop-a', false), false);
+  assert.equal(canPayFromFinanceAccount(askari, 'shop-a', false), false);
+  assert.equal(canSeeFinanceAccount(askari, 'shop-a', true), true);
+  assert.equal(canWriteFinanceAccount(askari, 'shop-a', true), true);
+  assert.equal(canPayFromFinanceAccount(askari, 'shop-a', true), true);
+
+  assert.equal(
+    redactAdminOnlyAccountText('Transfer to Askari Bank Hostelcity', false),
+    'Transfer to Owner account');
+  assert.equal(
+    redactAdminOnlyAccountText('Transfer to Askari Bank Hostelcity', true),
+    'Transfer to Askari Bank Hostelcity');
 });

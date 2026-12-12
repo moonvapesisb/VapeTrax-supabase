@@ -1,28 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDashboardTrend, computeDashboardFinanceTotals } from '../dashboardTotals';
+import { buildDashboardTrend, buildDashboardSaleDetails, computeDashboardFinanceTotals } from '../dashboardTotals';
 
-test('finance totals split cash online receivable payable without shared double count', () => {
-  const totals = computeDashboardFinanceTotals([
+test('finance totals are own shop only, shared owned here once, other shop excluded', () => {
+  const accounts = [
     { id: 'c1', ownerShopId: 'own', type: 'shopCash', accountClass: 'cash', balance: 100 },
     { id: 'o1', ownerShopId: 'own', type: 'primaryOnline', accountClass: 'online', balance: 50 },
+    { id: 'askari', ownerShopId: 'own', type: 'secondaryBank', name: 'Askari Bank Barakahu', accountClass: 'online', accessScope: 'adminOnly', balance: 200 },
+    { id: 'shared-own', ownerShopId: 'own', type: 'secondaryBank', accountClass: 'online', shareScope: 'sharedLinked', balance: 300 },
     { id: 'r1', ownerShopId: 'own', type: 'secondaryBank', accountClass: 'otherCurrentAsset', balance: 121600 },
-    { id: 'shared', ownerShopId: 'other', type: 'secondaryBank', accountClass: 'online', shareScope: 'sharedLinked', balance: 4150 },
-  ], [{
-    shopId: 'other',
-    accounts: [
-      { id: 'c2', type: 'shopCash', accountClass: 'cash', balance: 200 },
-      { id: 'shared', type: 'secondaryBank', accountClass: 'online', balance: 4150 },
-      { id: 'p2', type: 'secondaryBank', accountClass: 'currentLiability', balance: -121600 },
-    ],
-  }], 'own');
-  assert.equal(totals.cashTotal, 300);
-  assert.equal(totals.onlineTotal, 4200);
-  assert.equal(totals.cashOnlineTotal, 4500);
-  assert.equal(totals.receivableAccountsTotal, 121600);
-  assert.equal(totals.payableAccountsTotal, 121600);
-  assert.equal(totals.otherCash, 200);
-  assert.equal(totals.otherOnline, 4150);
+    { id: 'p1', ownerShopId: 'own', type: 'secondaryBank', accountClass: 'currentLiability', balance: -5000 },
+    { id: 'shared-other', ownerShopId: 'other', type: 'secondaryBank', accountClass: 'online', shareScope: 'sharedLinked', balance: 4150 },
+    { id: 'other-cash', ownerShopId: 'other', type: 'shopCash', accountClass: 'cash', balance: 9999 },
+  ];
+  const summaries = [{ shopId: 'other', accounts: [
+    { id: 'c2', type: 'shopCash', accountClass: 'cash', balance: 200 },
+    { id: 'p2', type: 'secondaryBank', accountClass: 'currentLiability', balance: -121600 },
+  ]}];
+  const totals = computeDashboardFinanceTotals(accounts, summaries, 'own', true);
+  assert.equal(totals.cash, 100);
+  assert.equal(totals.online, 550);
+  assert.equal(totals.cashOnline, 650);
+  assert.equal(totals.receivableAccounts, 121600);
+  assert.equal(totals.payableAccounts, 5000);
+  const cashier = computeDashboardFinanceTotals(accounts, summaries, 'own', false);
+  assert.deepEqual([cashier.cash, cashier.online, cashier.receivableAccounts, cashier.payableAccounts], [100, 0, 0, 0]);
 });
 
 const sale = (saleDate: string, totalAmount: number, paymentMethod = 'cash', extra: any = {}) =>
@@ -111,4 +113,37 @@ test('gross profit percent handles zero sale', () => {
     startDate: new Date(2026, 11, 12), endDate: new Date(2026, 11, 12),
   });
   assert.equal(metrics.grossProfitPercent, 0);
+});
+
+
+test('sale details group receipts/items behind trend buckets and reconcile', () => {
+  const sales = [
+    sale('2026-12-12T05:15:00Z', 1500, 'split', {
+      id: 'abc123456', customerName: 'Ali', totalCOGS: 900,
+      splitAmounts: { cash: 1000, online: 500, credit: 0 },
+      items: [
+        { productId: 'p1', productName: 'Tokyo Mango', saleType: 'refill', quantity: 1, refillAmount: 5, unitPrice: 100, totalPrice: 500 },
+        { productId: 'p2', productName: 'Caliburn G3 Coil', saleType: 'regular', quantity: 2, unitPrice: 500, totalPrice: 1000 },
+      ],
+    }),
+    sale('2026-12-12T05:45:00Z', -200, 'return', {
+      id: 'ret999', totalCOGS: 120,
+      items: [{ productName: 'Tokyo Mango', saleType: 'refill', quantity: 1, refillAmount: 2, unitPrice: 100, totalPrice: 200 }],
+    }),
+    sale('2026-12-12T06:05:00Z', 700, 'credit', { id: 'cred777', customerName: 'Sara', items: [] }),
+  ];
+  const trend = buildDashboardTrend(sales, 'daily', new Date(2026, 11, 12), new Date(2026, 11, 12));
+  const details = buildDashboardSaleDetails(sales, 'daily', []);
+  const bucket = trend.buckets[10];
+  const rows = details.get(bucket.key) || [];
+  assert.equal(rows.length, 2);
+  assert.equal(rows.reduce((a, r) => a + r.total, 0), bucket.revenue);
+  assert.equal(rows[1].receipt, '#123456');
+  assert.equal(rows[1].items[0].qtyLabel, '5ml refill');
+  assert.equal(rows[1].items[1].qtyLabel, '2 pc');
+  assert.equal(rows[1].items.reduce((a, i) => a + i.cogs, 0), 900);
+  assert.equal(rows[1].profit, 600);
+  assert.equal(rows[0].isReturn, true);
+  assert.equal(rows[0].total, -200);
+  assert.equal(details.get('h11')?.[0].isCredit, true);
 });
