@@ -1,74 +1,69 @@
-﻿import React, { useMemo } from 'react';
-import { X, CreditCard, ArrowUpRight, ArrowDownRight, User } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { X, CreditCard, ArrowUpRight, ArrowDownRight, Trash2 } from 'lucide-react';
 import { useSupabaseOnce } from '../../hooks/useSupabaseOnce';
 import { formatCurrency, cn } from '../../lib/utils';
 import { useAuth } from '../../contexts/AuthContext';
 import LoadingSpinner from '../ui/LoadingSpinner';
 import { toDisplayDate } from '../../lib/dates';
-import { getCreditTotals } from '../../lib/credits';
-import { REASONS } from '../../lib/permissions';
+import { buildCreditEntries, groupCreditByDay, summarizeCredit, monthKeyOf } from '../../lib/saleItems';
+import { supabase } from '../../lib/supabase';
+import { friendlyError } from '../../lib/errors';
+import toast from 'react-hot-toast';
 
-interface CustomerCreditHistoryModalProps {
-  customerId: string;
-  customerName: string;
-  onClose: () => void;
-}
+interface Props { customerId: string; customerName: string; onClose: () => void; }
 
-const CustomerCreditHistoryModal: React.FC<CustomerCreditHistoryModalProps> = ({ customerId, customerName, onClose }) => {
-  const { shopId } = useAuth();
-  
-  const { documents: manualCredits, loading: creditsLoading } = useSupabaseOnce(
-    shopId ? 'credits' : null, 
+/** Credit/Customer usage detail: what was used, day by day, from receipts.
+ * Item detail comes from credit/split sales (sales.customerId + items JSON);
+ * manual credit rows have no items and are labelled as such. */
+const CustomerCreditHistoryModal: React.FC<Props> = ({ customerId, customerName, onClose }) => {
+  const { shopId, userRole } = useAuth();
+  const isAdmin = userRole === 'admin';
+  const [month, setMonth] = useState(monthKeyOf(new Date()));
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const { documents: manualCredits, loading: creditsLoading, refetch: refetchCredits } = useSupabaseOnce(
+    shopId ? 'credits' : null,
     [{ column: 'shopId', operator: 'eq', value: shopId }, { column: 'customerId', operator: 'eq', value: customerId }],
     { column: 'createdAt', ascending: false }
   );
-
   const { documents: sales, loading: salesLoading } = useSupabaseOnce(
-    shopId ? 'sales' : null, 
+    shopId ? 'sales' : null,
     [{ column: 'shopId', operator: 'eq', value: shopId }, { column: 'customerId', operator: 'eq', value: customerId }, { column: 'paymentMethod', operator: 'in', value: ['credit', 'split'] }],
     { column: 'saleDate', ascending: false }
   );
 
-  const combinedCredits = useMemo(() => {
-    const manual = manualCredits.map(c => ({
-      ...c,
-      source: 'manual',
-      date: toDisplayDate(c.createdAt, c.createdAtClient) || new Date()
-    }));
+  const entries = useMemo(() => buildCreditEntries(
+    (manualCredits as any[]).map(c => ({ ...c, _date: toDisplayDate(c.createdAt, c.createdAtClient) || new Date() })),
+    (sales as any[]).map(s => ({ ...s, _date: toDisplayDate(s.saleDate, s.saleDateClient) || new Date() })),
+    customerName
+  ), [manualCredits, sales, customerName]);
 
-    const saleCredits = sales.map(s => {
-      // Fix for split payments: Only show the credit portion
-      let amount = s.totalAmount;
-      if (s.paymentMethod === 'split') {
-        amount = s.splitAmounts?.credit || 0;
-      }
-
-      return {
-        id: s.id,
-        creditType: 'customer',
-        customerId: s.customerId,
-        entityName: customerName,
-        amount: amount,
-        description: `Sale #${s.id?.slice(-6).toUpperCase()}`,
-        transactionType: 'given',
-        source: 'sale',
-        date: toDisplayDate(s.saleDate, s.saleDateClient) || new Date(),
-        createdBy: s.createdBy || null,
-        actorRole: s.actorRole || null,
-        actorName: s.actorName || null
-      };
-    });
-
-    return [...manual, ...saleCredits].sort((a, b) => b.date - a.date);
-  }, [manualCredits, sales, customerName]);
-
-  const totals = useMemo(
-    () => getCreditTotals(combinedCredits as Array<{ transactionType: 'given' | 'taken'; amount: number }>),
-    [combinedCredits]
+  const summary = useMemo(() => summarizeCredit(entries, month), [entries, month]);
+  const days = useMemo(
+    () => groupCreditByDay(entries).filter(d => d.dayKey.startsWith(month)),
+    [entries, month]
   );
+  const isTalha = /talha/i.test(customerName);
+  const monthLabel = new Date(`${month}-15T12:00:00`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+
+  const deleteEntry = async (entryId: string) => {
+    const creditId = entryId.replace(/^credit:/, '');
+    if (!shopId || busyId) return;
+    if (!window.confirm('Delete this credit entry? The customer balance and account will be reversed. Credit sales are deleted from Sales History instead.')) return;
+    setBusyId(entryId);
+    try {
+      const { error } = await supabase.rpc('delete_credit_entry' as any, {
+        p_credit_id: creditId, p_shop_id: shopId, p_tx_id: `cred-del:${creditId}:${Date.now()}`,
+      });
+      if (error) throw error;
+      toast.success('Credit entry deleted, balance reversed');
+      refetchCredits();
+    } catch (e: any) {
+      toast.error(`Not deleted: ${friendlyError(e)}`);
+    } finally { setBusyId(null); }
+  };
 
   const isLoading = creditsLoading || salesLoading;
-
   return (
     <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
       <div className="bg-white rounded-3xl w-full max-w-4xl shadow-2xl animate-in zoom-in duration-300 overflow-hidden border border-slate-200 flex flex-col max-h-[90vh]">
@@ -78,127 +73,101 @@ const CustomerCreditHistoryModal: React.FC<CustomerCreditHistoryModalProps> = ({
               <CreditCard size={24} />
             </div>
             <div>
-              <h2 className="text-xl font-bold text-slate-900 tracking-tight">Credit History</h2>
-              <p className="text-slate-500 text-sm">Viewing records for <span className="font-bold text-violet-600">{customerName}</span></p>
-              <p className="text-slate-400 text-xs mt-0.5">{REASONS.historyIsPermanent}</p>
+              <h2 className="text-xl font-bold text-slate-900 tracking-tight">Credit / Customer Usage</h2>
+              <p className="text-slate-500 text-sm">What <span className="font-bold text-violet-600">{customerName}</span> used, day by day, from each receipt</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-2 hover:bg-slate-200 rounded-xl text-slate-400 transition-colors">
-            <X size={20} />
-          </button>
+          <div className="flex items-center gap-3">
+            <input type="month" value={month} onChange={e => e.target.value && setMonth(e.target.value)}
+              className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-medium" />
+            <button onClick={onClose} className="p-2 hover:bg-slate-200 rounded-xl text-slate-400 transition-colors"><X size={20} /></button>
+          </div>
         </div>
 
-        <div className="p-6 overflow-y-auto style-scrollbar flex-1 bg-slate-50/30">
-          {isLoading ? (
-            <div className="flex justify-center py-12"><LoadingSpinner /></div>
-          ) : (
+        <div className="p-6 overflow-y-auto flex-1 bg-slate-50/30">
+          {isLoading ? <div className="flex justify-center py-12"><LoadingSpinner /></div> : (
             <div className="space-y-6">
-              {/* Stats Overview */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="bg-emerald-500 rounded-2xl p-5 shadow-lg shadow-emerald-500/20 relative overflow-hidden group">
-                  <div className="absolute top-4 right-4 p-2 bg-white/20 rounded-xl group-hover:scale-110 transition-transform duration-300">
-                    <ArrowUpRight size={20} className="text-white" />
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {[
+                  { label: 'Total Credit Taken', value: formatCurrency(summary.totalTaken), cls: 'bg-amber-500' },
+                  { label: 'Total Paid', value: formatCurrency(summary.totalPaid), cls: 'bg-emerald-500' },
+                  { label: 'Balance Owed', value: formatCurrency(summary.balance), cls: 'bg-cyan-500' },
+                  { label: `${monthLabel} Used`, value: `${formatCurrency(summary.monthTaken)} · ${summary.monthMl}ml`, cls: 'bg-violet-600' },
+                ].map(c => (
+                  <div key={c.label} className={cn('rounded-2xl p-5 shadow-lg relative overflow-hidden', c.cls)}>
+                    <p className="text-white/80 text-[10px] font-bold uppercase tracking-widest mb-1">{c.label}</p>
+                    <p className="text-xl font-bold text-white">{c.value}</p>
                   </div>
-                  <div className="relative z-10">
-                    <p className="text-white/80 text-[10px] font-bold uppercase tracking-widest mb-1">Total Credit Given</p>
-                    <p className="text-2xl font-bold text-white">
-                      {formatCurrency(totals.totalGiven)}
-                    </p>
-                  </div>
-                </div>
-                <div className="bg-orange-500 rounded-2xl p-5 shadow-lg shadow-orange-500/20 relative overflow-hidden group">
-                  <div className="absolute top-4 right-4 p-2 bg-white/20 rounded-xl group-hover:scale-110 transition-transform duration-300">
-                    <ArrowDownRight size={20} className="text-white" />
-                  </div>
-                  <div className="relative z-10">
-                    <p className="text-white/80 text-[10px] font-bold uppercase tracking-widest mb-1">Total Credit Taken</p>
-                    <p className="text-2xl font-bold text-white">
-                      {formatCurrency(totals.totalTaken)}
-                    </p>
-                  </div>
-                </div>
-                <div className="bg-cyan-500 rounded-2xl p-5 shadow-lg shadow-cyan-500/20 relative overflow-hidden group">
-                  <div className="absolute top-4 right-4 p-2 bg-white/20 rounded-xl group-hover:scale-110 transition-transform duration-300">
-                    <CreditCard size={20} className="text-white" />
-                  </div>
-                  <div className="relative z-10">
-                    <p className="text-white/80 text-[10px] font-bold uppercase tracking-widest mb-1">Net Balance</p>
-                    <p className="text-2xl font-bold text-white">
-                      {formatCurrency(totals.netBalance)}
-                    </p>
-                  </div>
-                </div>
+                ))}
               </div>
+              {isTalha && (
+                <p className="text-sm font-semibold text-slate-600 bg-white border border-slate-200 rounded-xl px-4 py-3">
+                  Talha refill allowance: 20ml/month · used {summary.monthMl}ml in {monthLabel}
+                  {summary.monthMl > 20 ? ` · ${Math.round((summary.monthMl - 20) * 100) / 100}ml over allowance` : ` · ${Math.round((20 - summary.monthMl) * 100) / 100}ml remaining`}
+                </p>
+              )}
 
-              {/* Table */}
-              <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-slate-50/80 border-b border-slate-100">
-                        <th className="px-5 py-3 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Type</th>
-                        <th className="px-5 py-3 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Amount</th>
-                        <th className="px-5 py-3 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Description</th>
-                        <th className="px-5 py-3 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Date</th>
-                        <th className="px-5 py-3 text-[10px] font-bold text-slate-400 uppercase tracking-widest">By</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {combinedCredits.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="px-5 py-8 text-center text-slate-500">
-                            No credit history found for this customer.
-                          </td>
-                        </tr>
-                      ) : (
-                        combinedCredits.map((credit) => (
-                          <tr key={credit.id} className="hover:bg-slate-50/50 transition-colors">
-                            <td className="px-5 py-4">
-                              <div className={cn(
-                                "inline-flex items-center gap-1 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider",
-                                credit.transactionType === 'given' ? "bg-amber-100 text-amber-600" : "bg-emerald-100 text-emerald-600"
-                              )}>
-                                {credit.transactionType === 'given' ? <ArrowUpRight size={10} /> : <ArrowDownRight size={10} />}
-                                {credit.transactionType === 'given' ? 'Given' : 'Taken'}
+              {days.length === 0 ? (
+                <p className="text-center text-slate-500 py-10">No credit usage in {monthLabel} for {customerName}.</p>
+              ) : days.map(day => (
+                <div key={day.dayKey} className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+                  <div className="px-5 py-3 bg-slate-50/80 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-900">
+                      {day.date.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-500">
+                      Credit taken {formatCurrency(day.creditTaken)} · Paid {formatCurrency(day.paid)}
+                      {day.mlUsed > 0 && <> · Used {day.mlUsed}ml</>} · Balance after day {formatCurrency(day.runningBalance)}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {day.entries.map(e => (
+                      <div key={e.id} className="px-5 py-4">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <span className={cn('inline-flex items-center gap-1 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider',
+                              e.kind === 'payment' ? 'bg-emerald-100 text-emerald-600' : 'bg-amber-100 text-amber-600')}>
+                              {e.kind === 'payment' ? <ArrowDownRight size={10} /> : <ArrowUpRight size={10} />}
+                              {e.kind === 'payment' ? 'Paid' : e.kind === 'creditSale' ? 'Credit Sale' : 'Manual Credit'}
+                            </span>
+                            <span className="text-sm text-slate-600">{e.description}</span>
+                            <span className="text-xs text-slate-400">{e.date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}{e.actorName ? ` · ${e.actorName}` : ''}</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-bold text-slate-900">{formatCurrency(e.amount)}</span>
+                            {isAdmin && e.kind !== 'creditSale' && (
+                              <button onClick={() => deleteEntry(e.id)} disabled={busyId === e.id}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg disabled:opacity-40"
+                                title="Delete credit entry (admin)">
+                                <Trash2 size={16} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {e.items.length > 0 ? (
+                          <div className="mt-2 ml-1 space-y-1">
+                            {e.items.map((l, i) => (
+                              <div key={i} className="flex items-baseline justify-between gap-3 text-xs">
+                                <span className="font-semibold text-slate-800">{l.name}
+                                  <span className="font-medium text-slate-400"> · {l.qtyLabel} · {formatCurrency(l.unitPrice)}</span>
+                                </span>
+                                <span className="font-bold text-slate-700">{formatCurrency(l.lineTotal)}</span>
                               </div>
-                            </td>
-                            <td className="px-5 py-4 text-sm font-bold text-slate-900">{formatCurrency(credit.amount)}</td>
-                            <td className="px-5 py-4">
-                              <div className="flex flex-col">
-                                <span className="text-sm text-slate-600">{credit.description}</span>
-                                {credit.source === 'sale' && (
-                                  <span className="text-[10px] font-bold text-violet-600 uppercase tracking-wider mt-0.5">Credit Sale</span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-5 py-4">
-                              <div className="text-sm text-slate-900 font-medium">
-                                {credit.date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
-                              </div>
-                              <div className="text-xs text-slate-400">
-                                {credit.date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                              </div>
-                            </td>
-                            <td className="px-5 py-4">
-                              <div className="flex items-center gap-2">
-                                <div className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center text-slate-500">
-                                  <User size={12} />
-                                </div>
-                                <div className="flex flex-col">
-                                  <span className="text-xs font-bold text-slate-900">{credit.actorName || 'System'}</span>
-                                  {credit.actorRole && (
-                                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">{credit.actorRole}</span>
-                                  )}
-                                </div>
-                              </div>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
+                            ))}
+                            {e.mlUsed > 0 && <p className="text-[11px] font-bold text-violet-600">Used this receipt: {e.mlUsed}ml</p>}
+                          </div>
+                        ) : e.kind !== 'payment' && (
+                          <p className="mt-1 text-[11px] text-slate-400">No item detail on this entry (manual/legacy credit).</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ))}
+              <p className="text-[11px] text-slate-400">
+                Item detail is taken from each credit receipt. Manual credit entries have no items.
+                To correct a credit sale, delete/edit it in Sales History; manual entries can be deleted by admin here.
+              </p>
             </div>
           )}
         </div>
