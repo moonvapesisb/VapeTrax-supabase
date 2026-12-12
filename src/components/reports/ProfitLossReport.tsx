@@ -10,7 +10,8 @@ import {
 import {
   computeProfitLoss, profitLossLedgerExportLines, profitLossStatementLines,
   PROFIT_LOSS_LEDGER_KEYS,
-  type ProfitLossExpense, type ProfitLossLedgerAccount, type ProfitLossSale,
+  type ProfitLossExpense, type ProfitLossLedgerAccount, type ProfitLossOtherIncome,
+  type ProfitLossSale,
   type ProfitLossStatementLine,
 } from '../../lib/profitLoss';
 import LoadingSpinner from '../ui/LoadingSpinner';
@@ -52,6 +53,7 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
   const [inventoryExpenseIds, setInventoryExpenseIds] = useState<Set<string> | null>(null);
   const [vendorNames, setVendorNames] = useState<Map<string, string>>(new Map());
   const [accountNames, setAccountNames] = useState<Map<string, string>>(new Map());
+  const [otherIncome, setOtherIncome] = useState<ProfitLossOtherIncome[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [selectedLedgerKey, setSelectedLedgerKey] = useState<string | null>(null);
@@ -73,7 +75,7 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
     }
     (async () => {
       try {
-        const [billRows, inventoryIds, vendors, accounts] = await Promise.all([
+        const [billRows, inventoryIds, vendors, accounts, reconRows, exchangeRows] = await Promise.all([
           fetchBills(shopId),
           fetchInventoryExpenseIds(shopId),
           // Names only improve ledger readability; ids remain if lookup fails.
@@ -82,6 +84,24 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
             .from('finance_accounts')
             .select('id,name')
             .limit(500)
+            .then((res: any) => (res.error ? [] : res.data ?? []))
+            .catch(() => []),
+          // Cash excess = Other Income. Missing table (Muse SQL 11 not
+          // run yet) must not break P&L; shortage arrives as expense.
+          (supabase as any)
+            .from('cash_reconciliations')
+            .select('id,businessDate,difference,reason,accountName,status')
+            .eq('shopId', shopId)
+            .gte('businessDate', startDate).lte('businessDate', endDate)
+            .in('status', ['submitted', 'approved'])
+            .gt('difference', 0)
+            .then((res: any) => (res.error ? [] : res.data ?? []))
+            .catch(() => []),
+          (supabase as any)
+            .from('customer_cash_exchanges')
+            .select('id,occurredAt,feeAmount,customerName,status')
+            .eq('shopId', shopId).eq('status', 'posted')
+            .gt('feeAmount', 0)
             .then((res: any) => (res.error ? [] : res.data ?? []))
             .catch(() => []),
         ]);
@@ -94,6 +114,26 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
         setAccountNames(new Map<string, string>(
           (accounts as any[]).map(a => [String(a.id), String(a.name)] as [string, string]),
         ));
+        setOtherIncome([
+          ...(reconRows as any[]).map(r => ({
+            id: r.id, date: r.businessDate, amount: r.difference,
+            category: 'Cash Excess',
+            description: `Cash Excess — day-end reconciliation ${r.businessDate}`,
+            detail: [r.accountName, r.reason].filter(Boolean).join(' · '),
+          })),
+          ...(exchangeRows as any[])
+            .filter(r => {
+              const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' })
+                .format(new Date(r.occurredAt));
+              return day >= startDate && day <= endDate;
+            })
+            .map(r => ({
+              id: r.id, date: r.occurredAt, amount: r.feeAmount,
+              category: 'Cash Exchange Fee',
+              description: 'Customer cash exchange fee',
+              detail: r.customerName || '',
+            })),
+        ]);
       } catch (err) {
         if (!cancelled) {
           setError(friendlyError(
@@ -123,11 +163,11 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
     return computeProfitLoss(
       sales, expenses, bills, inventoryExpenseIds, products,
       { startDate, endDate },
-      { vendorNames, customerNames, accountNames },
+      { vendorNames, customerNames, accountNames, otherIncome },
     );
   }, [
     sales, expenses, bills, inventoryExpenseIds, products,
-    startDate, endDate, vendorNames, customerNames, accountNames,
+    startDate, endDate, vendorNames, customerNames, accountNames, otherIncome,
   ]);
 
   useEffect(() => {
@@ -273,6 +313,12 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
       negative: true,
       ledgerKey: PROFIT_LOSS_LEDGER_KEYS.operatingExpenses,
     },
+    ...(result.otherIncome !== 0 ? [{
+      label: 'Add: other income (cash excess / exchange fee)',
+      amount: result.otherIncome,
+      note: 'Account Reconciliation; cash shortage is in operating expenses',
+      ledgerKey: PROFIT_LOSS_LEDGER_KEYS.otherIncome,
+    }] : []),
     {
       label: result.netProfit >= 0 ? 'Net profit' : 'Net loss',
       amount: result.netProfit, note: `${result.netMarginPercent}% margin`, strong: true,
