@@ -96,12 +96,14 @@ await expectError('create_finance_account rejects cashier',
   () => call(CA, 'create_finance_account', { p_id: 'bad2', p_shop_id: A, p_name: 'Cashier Bank', p_type: 'secondaryBank' }),
   /shop admin/);
 
-const cr = await call(A, 'create_finance_account', {
+const cr = await call(A, 'create_finance_account_v2', {
   p_id: bankA, p_shop_id: A, p_name: 'Meezan Savings', p_type: 'secondaryBank', p_bank_name: 'Meezan', p_account_number: 'PK001',
+  p_account_class: 'online', p_share_scope: 'sharedLinked',
 });
 ok('admin creates secondaryBank', cr.status === 'applied' && (await acct(bankA)).type === 'secondaryBank');
-await call(B, 'create_finance_account', {
+await call(B, 'create_finance_account_v2', {
   p_id: bankB, p_shop_id: B, p_name: 'HBL Branch B', p_type: 'secondaryBank', p_bank_name: 'HBL', p_account_number: 'PK002',
+  p_account_class: 'online', p_share_scope: 'sharedLinked',
 });
 
 await call(A, 'update_finance_account', {
