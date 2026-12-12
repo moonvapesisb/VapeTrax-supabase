@@ -580,6 +580,7 @@ export async function recordExpenseWithAccount(params: {
   amount: number;
   expenseDate: string;
   accountId: string;
+  vendorId?: string | null;
   actor: ActorMeta;
 }): Promise<{ expenseId: string; txId: string; queueId: number }> {
   const amount = assertWholeRupees(params.amount, { label: 'Expense amount' });
@@ -613,6 +614,7 @@ export async function recordExpenseWithAccount(params: {
         amount,
         expenseDate: expDate,
         paidFromAccountId: acc.id,
+        vendorId: params.vendorId ?? null,
         createdAtClient: expDate,
         createdAt: now,
         updatedAt: now,
@@ -662,6 +664,7 @@ export async function recordExpenseWithAccount(params: {
           p_amount: amount,
           p_expense_date: expDate,
           p_account_id: acc.id,
+          p_vendor_id: params.vendorId ?? null,
         },
         localRollback: {
           addedExpenseId: expenseId,
