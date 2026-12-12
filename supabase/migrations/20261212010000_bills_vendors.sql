@@ -1,5 +1,7 @@
+-- Created by Muse (Sheru) — Muse SQL 1: Bills & Vendors tables
+-- Status: APPLIED LIVE in Supabase on 12 Dec 2026. Do not rename this migration.
 -- =====================================================================
--- 20261212010000_bills_vendors.sql  (DRAFT — not yet applied)
+-- 20261212010000_bills_vendors.sql
 -- Bills & Vendors, step 1: tables only. RPCs and UI follow.
 --
 -- User design (12 Dec 2026):

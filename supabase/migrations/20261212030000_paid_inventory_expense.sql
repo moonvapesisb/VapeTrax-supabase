@@ -1,5 +1,7 @@
+-- Created by Muse (Sheru) — Muse SQL 3: Paid inventory expense
+-- Status: APPLIED LIVE in Supabase on 12 Dec 2026. Do not rename this migration.
 -- =====================================================================
--- 20261212030000_paid_inventory_expense.sql  (DRAFT — not yet applied)
+-- 20261212030000_paid_inventory_expense.sql
 -- Bills & Vendors, step 3: one-step PAID inventory expense.
 -- Apply AFTER 20261212010000 and 20261212020000.
 --

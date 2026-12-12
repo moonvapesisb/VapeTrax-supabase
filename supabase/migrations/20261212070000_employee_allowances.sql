@@ -1,3 +1,5 @@
+-- Created by Muse (Sheru) — Muse SQL 7: Employee allowances
+-- Status: APPLIED LIVE in Supabase on 12 Dec 2026. Do not rename this migration.
 -- =====================================================================
 -- 20261212070000_employee_allowances.sql
 -- Employee monthly allowance (Sabtain / Talha) + manual usage entries.

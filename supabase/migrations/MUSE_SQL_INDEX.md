@@ -1,0 +1,25 @@
+# Muse SQL Index
+
+All Supabase SQL queries/migrations created by Muse (Sheru) for VapeTrax are saved in this folder: `supabase/migrations/`.
+
+Naming rule:
+- Keep the timestamp prefix so migrations run in the correct order.
+- New Muse migrations include `_muse_` in the file name.
+- First line of every Muse SQL file says: `-- Created by Muse (Sheru) — Muse SQL N: ...`
+- Second line records whether it has been run in Supabase.
+- Do not rename migrations after they have been applied; renaming can break migration history/order. Use this index for the Muse SQL number instead.
+
+| Muse SQL | File | Purpose | Supabase status |
+|---:|---|---|---|
+| 1 | `20261212010000_bills_vendors.sql` | Bills & Vendors tables | Applied live 12 Dec 2026 |
+| 2 | `20261212020000_bills_vendors_rpc.sql` | Bills & Vendors RPCs | Applied live 12 Dec 2026 |
+| 3 | `20261212030000_paid_inventory_expense.sql` | Paid inventory expense | Applied live 12 Dec 2026 |
+| 4 | `20261212040000_bills_delete_and_recurring_fix.sql` | Bills delete + recurring fix | Applied live 12 Dec 2026 |
+| 5 | `20261212050000_bills_expenses_edit.sql` | Bills & expenses edit | Applied live 12 Dec 2026 |
+| 6 | `20261212060000_credit_entry_delete.sql` | Credit entry delete | Applied live 12 Dec 2026 |
+| 7 | `20261212070000_employee_allowances.sql` | Employee allowances | Applied live 12 Dec 2026 |
+| 8 | `20261212080000_muse_utilities_electricity.sql` | Utilities / Electricity meter readings and bill estimate | Not run yet — build in progress; run before Utilities UI go-live |
+
+Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
+
+Other SQL folders (`diagnostics`, `tests`, `ops`, `rehearsal`, `clone`) contain checks, tests, snapshots and clone/setup scripts. They are not production migrations and must not be run blindly in live Supabase.

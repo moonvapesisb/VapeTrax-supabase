@@ -1,5 +1,7 @@
+-- Created by Muse (Sheru) — Muse SQL 2: Bills & Vendors RPCs
+-- Status: APPLIED LIVE in Supabase on 12 Dec 2026. Do not rename this migration.
 -- =====================================================================
--- 20261212020000_bills_vendors_rpc.sql  (DRAFT — not yet applied)
+-- 20261212020000_bills_vendors_rpc.sql
 -- Bills & Vendors, step 2: RPCs. Apply AFTER 20261212010000.
 --
 -- Rules enforced here (user, 12 Dec 2026):

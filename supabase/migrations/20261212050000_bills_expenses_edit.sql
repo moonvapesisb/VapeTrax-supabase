@@ -1,3 +1,5 @@
+-- Created by Muse (Sheru) — Muse SQL 5: Bills & expenses edit
+-- Status: APPLIED LIVE in Supabase on 12 Dec 2026. Do not rename this migration.
 -- =====================================================================
 -- 20261212050000_bills_expenses_edit.sql
 -- Edit option for every bill and expense.

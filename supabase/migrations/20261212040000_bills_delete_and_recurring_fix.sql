@@ -1,3 +1,5 @@
+-- Created by Muse (Sheru) — Muse SQL 4: Bills delete + recurring fix
+-- Status: APPLIED LIVE in Supabase on 12 Dec 2026. Do not rename this migration.
 -- =====================================================================
 -- 20261212040000_bills_delete_and_recurring_fix.sql
 -- Bills delete options + recurring generation fix.

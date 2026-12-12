@@ -1,3 +1,5 @@
+-- Created by Muse (Sheru) — Muse SQL 6: Credit entry delete
+-- Status: APPLIED LIVE in Supabase on 12 Dec 2026. Do not rename this migration.
 -- =====================================================================
 -- 20261212060000_credit_entry_delete.sql
 -- Admin delete for manual credit entries (payment received / manual
