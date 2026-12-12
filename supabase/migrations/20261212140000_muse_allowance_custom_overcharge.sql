@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 14: Employee Allowance custom overuse amount
--- Status: NOT RUN YET in Supabase. Run after Muse SQL 12 and before deploying the matching app build.
+-- Status: Applied live 13 Dec 2026.
 -- =====================================================================
 -- User addition (13 Dec 2026): over-used ml default charge is custom
 -- Rs90/ml per employee; admin can change it or choose sale price.

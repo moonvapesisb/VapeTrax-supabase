@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 13
--- Status: NOT RUN YET. Run in Supabase before deploying the matching app build.
+-- Status: Applied live 13 Dec 2026.
 -- Owner/admin-only finance accounts (Askari bank accounts by default).
 -- Additive and rerun-safe: rerunning never overwrites an access scope an
 -- admin has already chosen (backfill only fills null/invalid values).

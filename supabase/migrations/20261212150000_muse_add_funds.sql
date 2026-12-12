@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 15: Add Funds (owner capital / other income / loan / customer advance)
--- Status: NOT RUN YET. Run in Supabase before deploying the matching app build.
+-- Status: Applied live 13 Dec 2026 (fund_additions live).
 -- =====================================================================
 -- Add Funds (user, 13 Dec 2026): prominent admin-only way to add money
 -- into a Cash/Online account. Cashiers get no Add Funds button/history

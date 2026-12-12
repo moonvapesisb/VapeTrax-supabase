@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 12: Employee Allowance overuse charge at sale price
--- Status: NOT RUN YET in Supabase. Run before deploying the matching app build.
+-- Status: Applied live 13 Dec 2026.
 -- =====================================================================
 -- User clarification (13 Dec 2026): an employee may record through
 -- their own portal even when over allowance (warn_record profiles);
