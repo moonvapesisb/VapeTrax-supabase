@@ -108,6 +108,7 @@ const EmployeeAllowanceSetup: React.FC<Props> = ({ shopId, customers, isAdmin, o
       coilBenefitType: preset.coilBenefitType,
       coilMonthlyLimit: preset.coilMonthlyLimit,
       coilPrice: preset.coilPrice, isActive: true, overuseMode: 'warn_record',
+      overuseChargeMode: 'custom', customOverMlRate: 90, customOverCoilAmount: null,
     }, { name: customer ? '' : name });
   };
 
@@ -115,6 +116,7 @@ const EmployeeAllowanceSetup: React.FC<Props> = ({ shopId, customers, isAdmin, o
     customerId: '', employeeName: '', employeeKey: '',
     monthlyMlAllowance: 20, coilBenefitType: 'none',
     coilMonthlyLimit: 1, coilPrice: 0, isActive: true, overuseMode: 'warn_record',
+    overuseChargeMode: 'custom', customOverMlRate: 90, customOverCoilAmount: null,
   });
 
   const createCustomerInline = async (name: string, phone: string, email: string): Promise<string> => {
@@ -158,6 +160,9 @@ const EmployeeAllowanceSetup: React.FC<Props> = ({ shopId, customers, isAdmin, o
       coilMonthlyLimit: Number(form.coilMonthlyLimit ?? 1),
       coilPrice: Number(form.coilPrice ?? 0),
       overuseMode: form.overuseMode || 'warn_record',
+      overuseChargeMode: form.overuseChargeMode || 'sale_price',
+      customOverMlRate: form.customOverMlRate ?? null,
+      customOverCoilAmount: form.customOverCoilAmount ?? null,
       isActive: form.isActive !== false,
       notes: form.notes || '',
     });
@@ -189,6 +194,9 @@ const EmployeeAllowanceSetup: React.FC<Props> = ({ shopId, customers, isAdmin, o
         notes: values.notes || undefined,
         employeeKey: values.employeeKey,
         overuseMode: values.overuseMode,
+        overuseChargeMode: values.overuseChargeMode,
+        customOverMlRate: values.customOverMlRate,
+        customOverCoilAmount: values.customOverCoilAmount,
       });
       const saved = await fetchAllowanceProfiles(shopId);
       setProfiles(saved);
@@ -232,6 +240,9 @@ const EmployeeAllowanceSetup: React.FC<Props> = ({ shopId, customers, isAdmin, o
         coilMonthlyLimit: p.coilMonthlyLimit, coilPrice: p.coilPrice,
         isActive: !p.isActive, notes: p.notes || undefined,
         employeeKey: p.employeeKey || undefined, overuseMode: p.overuseMode || 'warn_record',
+        overuseChargeMode: p.overuseChargeMode || 'sale_price',
+        customOverMlRate: p.customOverMlRate ?? null,
+        customOverCoilAmount: p.customOverCoilAmount ?? null,
       });
       toast.success(`${p.employeeName} ${p.isActive ? 'deactivated' : 'reactivated'}`);
       await load(); onChanged?.();
@@ -346,6 +357,9 @@ const EmployeeAllowanceSetup: React.FC<Props> = ({ shopId, customers, isAdmin, o
                 {p.coilBenefitType === 'discounted' && ` · ${p.coilMonthlyLimit} coil/month for ${formatCurrency(p.coilPrice)}`}
                 {p.coilBenefitType === 'none' && ' · no coil benefit'}
                 {' '}· overuse: {p.overuseMode === 'block' ? 'blocked' : 'warn + amount owed'}
+                {' '}· overcharge: {p.overuseChargeMode === 'custom'
+                  ? `custom ${formatCurrency(p.customOverMlRate ?? 90)}/ml, ${p.customOverCoilAmount == null ? 'coil sale price' : `${formatCurrency(p.customOverCoilAmount)}/coil`}`
+                  : 'sale price'}
                 {' '}· code {p.codeSet ? 'set' : 'NOT set'}
               </p>
               {p.notes && <p className="text-xs text-slate-400">{p.notes}</p>}
@@ -467,6 +481,36 @@ const EmployeeAllowanceSetup: React.FC<Props> = ({ shopId, customers, isAdmin, o
                 <option value="warn_record">Warn + record as amount owed</option>
                 <option value="block">Block over-allowance</option>
               </select></div>
+            <div><label className={labelCls}>Overuse Charge Mode</label>
+              <select className={inputCls} value={form.overuseChargeMode || 'sale_price'}
+                onChange={e => setForm({ ...form, overuseChargeMode: e.target.value as any })}>
+                <option value="sale_price">Sale Price</option>
+                <option value="custom">Custom Amount (default Rs 90/ml)</option>
+              </select>
+              <p className="text-[10px] text-slate-400 mt-1">
+                Sale Price uses flavour refill sale price/ml and coil selling price.
+                Changing mode/rate recalculates the current month.
+              </p></div>
+            <div><label className={labelCls}>Custom over ml rate (Rs/ml)</label>
+              <input type="number" min={0} step="0.01"
+                disabled={form.overuseChargeMode !== 'custom'}
+                className={cn(inputCls, 'disabled:opacity-40')}
+                value={form.customOverMlRate ?? ''}
+                placeholder="e.g. 10"
+                onChange={e => setForm({
+                  ...form,
+                  customOverMlRate: e.target.value === '' ? null : Number(e.target.value),
+                })} /></div>
+            <div><label className={labelCls}>Custom over coil amount (Rs/coil, blank = sale price)</label>
+              <input type="number" min={0} step="0.01"
+                disabled={form.overuseChargeMode !== 'custom'}
+                className={cn(inputCls, 'disabled:opacity-40')}
+                value={form.customOverCoilAmount ?? ''}
+                placeholder="e.g. 500"
+                onChange={e => setForm({
+                  ...form,
+                  customOverCoilAmount: e.target.value === '' ? null : Number(e.target.value),
+                })} /></div>
             <div><label className={labelCls}>Status</label>
               <select className={inputCls} value={form.isActive === false ? 'no' : 'yes'}
                 onChange={e => setForm({ ...form, isActive: e.target.value === 'yes' })}>

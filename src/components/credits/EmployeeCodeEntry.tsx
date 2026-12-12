@@ -7,7 +7,11 @@ import {
   computeAllowanceMonth, allowanceCartWarning, pktMonthKey,
   type AllowanceMonth, type AllowanceProfile,
 } from '../../lib/customerLedger';
-import { shouldAutoLock, previewCoilAllowance } from '../../lib/allowanceForm';
+import {
+  shouldAutoLock, previewCoilAllowance, previewAllowanceEntry,
+  allowanceDashboardSummary,
+} from '../../lib/allowanceForm';
+import AllowanceSummaryCards from './AllowanceSummaryCards';
 import {
   verifyEmployeeCode, recordUsageByCode, fetchCombinedAllowance, fetchAllowanceProfiles,
   fetchProductCategories, fetchAllowanceProducts, type AllowanceProduct,
@@ -20,6 +24,7 @@ interface Identified {
   profile: AllowanceProfile;
   combined: AllowanceMonth;
   shopNames: string[];
+  creditOutstanding: number | null;
 }
 
 /**
@@ -47,6 +52,7 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
     pr.name.toLowerCase().includes(productSearch.toLowerCase())), [products, kind, productSearch]);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+  const [overuseConfirmed, setOveruseConfirmed] = useState(false);
   const [profileCount, setProfileCount] = useState<number | null>(null);
   // Privacy: cashier never fetches employee profiles/count — code is
   // verified server-side and only that employee's own data is shown.
@@ -57,6 +63,7 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
 
   const lock = useCallback(() => {
     setIdentified(null); setCode(''); setResult(null);
+    setOveruseConfirmed(false);
     setEmployeeView('use');
     setProductId(''); setProductSearch('');
   }, []);
@@ -78,12 +85,16 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
     const monthKey = pktMonthKey(new Date());
     let combined: AllowanceMonth;
     let shopNames: string[] = [];
+    let creditOutstanding: number | null = null;
     try {
       const shops = profile.employeeKey
         ? await fetchCombinedAllowance(shopId!, profile.employeeKey, monthKey)
         : [];
       if (shops.length) {
         shopNames = shops.map(s => s.shopName || (s.isThisShop ? 'This shop' : 'Other shop'));
+        creditOutstanding = shops.every(s => s.creditBalance != null)
+          ? shops.reduce((a, s) => a + Number(s.creditBalance || 0), 0)
+          : null;
         const cats = await fetchProductCategories(shopId!).catch(() => new Map());
         combined = computeAllowanceMonth(
           profile,
@@ -96,7 +107,7 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
     } catch {
       combined = computeAllowanceMonth(profile, [], [], monthKey);
     }
-    return { profile, combined, shopNames };
+    return { profile, combined, shopNames, creditOutstanding };
   };
 
   const verify = async () => {
@@ -115,6 +126,10 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
         coilBenefitType: res.coilBenefitType,
         coilMonthlyLimit: Number(res.coilMonthlyLimit),
         coilPrice: Number(res.coilPrice), isActive: true, notes: null,
+        overuseMode: res.overuseMode === 'block' ? 'block' : 'warn_record',
+        overuseChargeMode: res.overuseChargeMode === 'custom' ? 'custom' : 'sale_price',
+        customOverMlRate: res.customOverMlRate == null ? null : Number(res.customOverMlRate),
+        customOverCoilAmount: res.customOverCoilAmount == null ? null : Number(res.customOverCoilAmount),
       };
       setIdentified(await loadCombined(profile));
     } catch (e: any) {
@@ -133,11 +148,39 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
         employeePaysPerBenefitCoil: identified.profile.coilPrice,
         weightedAverageCost: selectedProduct.costPrice,
         sellingPrice: selectedProduct.sellingPrice,
+        overuseChargeMode: identified.profile.overuseChargeMode,
+        customOverCoilAmount: identified.profile.customOverCoilAmount,
+      })
+    : null;
+
+  const entryPreview = identified && selectedProduct && quantity > 0
+    ? previewAllowanceEntry({
+        kind, quantity,
+        allowance: kind === 'ml' ? identified.combined.mlAllowance : identified.combined.coilLimit,
+        usedBefore: kind === 'ml' ? identified.combined.mlUsed : identified.combined.coilsUsed,
+        monthChargeBefore: identified.combined.totalCharge,
+        employeePaysPerBenefitCoil: identified.profile.coilPrice,
+        pricePerMl: selectedProduct.pricePerMl,
+        sellingPrice: selectedProduct.sellingPrice,
+        unitCostPerMl: selectedProduct.unitCostPerMl,
+        weightedAverageCost: selectedProduct.costPrice,
+        overuseMode: identified.profile.overuseMode || 'warn_record',
+        overuseChargeMode: identified.profile.overuseChargeMode,
+        customOverMlRate: identified.profile.customOverMlRate,
+        customOverCoilAmount: identified.profile.customOverCoilAmount,
       })
     : null;
 
   const record = async () => {
-    if (!shopId || !identified || busy || !(quantity > 0)) return;
+    if (!shopId || !identified || busy || !(quantity > 0) || !entryPreview) return;
+    if (entryPreview.blocked) {
+      toast.error('Allowance finished for this month. Overuse is blocked for your profile — ask admin.');
+      return;
+    }
+    if (entryPreview.needsOveruseConfirmation && !overuseConfirmed) {
+      setOveruseConfirmed(true);
+      return;
+    }
     setBusy(true);
     try {
       const res: any = await recordUsageByCode({
@@ -153,13 +196,15 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
       const m = after.combined;
       setResult(
         `Recorded ${quantity}${kind === 'ml' ? 'ml' : ' coil'} for ${res.employeeName}` +
-        (Number(res.amountPayable) > 0 ? ` · payable ${formatCurrency(Number(res.amountPayable))}` : '') +
+        (Number(res.amountPayable) > 0 ? ` · charge for this entry ${formatCurrency(Number(res.amountPayable))}` : ' · no employee charge for this entry') +
+        ` · total charge this month ${formatCurrency(m.totalCharge)}` +
         (Number(res.allowanceExpenseAmount) > 0 ? ` · allowance expense ${formatCurrency(Number(res.allowanceExpenseAmount))} (non-cash)` : '') +
         (res.costMissing ? ' · COST MISSING: expense Rs 0, admin fix product cost' : '') +
         ` · Remaining this month: ${m.mlRemaining}ml` +
         (m.coilLimit > 0 ? `, ${m.coilsRemaining} coil` : '') +
-        (m.mlOver > 0 ? ` · ${m.mlOver}ml OVER allowance (stays as credit owed)` : '') +
+        (m.mlOver > 0 ? ` · ${m.mlOver}ml OVER allowance, over-ml charge ${formatCurrency(m.mlOverValue)} at ${identified.profile.overuseChargeMode === 'custom' ? 'custom rate' : 'sale price'}` : '') +
         (m.coilsOver > 0 ? ` · ${m.coilsOver} coil over benefit` : ''));
+      setOveruseConfirmed(false);
       toast.success('Allowance usage recorded');
       onRecorded?.();
     } catch (e: any) {
@@ -222,17 +267,14 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
             </>
           ) : (
             <>
-              <div className="bg-violet-50 border border-violet-200 rounded-2xl p-4 text-sm">
-                <b className="text-slate-900">{identified.profile.employeeName}</b>
-                <span className="block text-slate-600 mt-1">
-                  This month combined{identified.shopNames.length > 1 ? ` (${identified.shopNames.join(' + ')})` : ''}:{' '}
-                  {identified.combined.mlUsed}/{identified.combined.mlAllowance}ml used ·{' '}
-                  <b>{identified.combined.mlRemaining}ml remaining</b>
-                  {identified.combined.coilLimit > 0 && (
-                    <> · coil {identified.combined.coilsUsed}/{identified.combined.coilLimit} used ·{' '}
-                    <b>{identified.combined.coilsRemaining} remaining</b></>)}
+              <div className="text-sm">
+                <b className="text-slate-900 text-base">{identified.profile.employeeName}</b>
+                <span className="block text-slate-500 mt-0.5">
+                  My dashboard — this month combined
+                  {identified.shopNames.length > 1 ? ` (${identified.shopNames.join(' + ')})` : ''}
                 </span>
               </div>
+              <AllowanceSummaryCards summary={allowanceDashboardSummary(identified.combined, identified.profile)} />
               <div className="grid grid-cols-2 gap-2">
                 <button onClick={() => setEmployeeView('use')}
                   className={cn('py-2.5 rounded-xl text-sm font-bold border',
@@ -253,25 +295,18 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
                 <div className="space-y-3">
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-                      <span className="block text-slate-400 font-bold uppercase tracking-wider">ml this month</span>
-                      <b className="text-slate-900">{identified.combined.mlUsed}/{identified.combined.mlAllowance}ml used</b>
-                      <span className="block text-slate-600">{identified.combined.mlRemaining}ml remaining
-                        {identified.combined.mlOver > 0 ? ` · ${identified.combined.mlOver}ml over` : ''}</span>
-                    </div>
-                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-                      <span className="block text-slate-400 font-bold uppercase tracking-wider">Coil this month</span>
-                      <b className="text-slate-900">{identified.combined.coilsUsed}/{identified.combined.coilLimit} used</b>
-                      <span className="block text-slate-600">{identified.combined.coilsRemaining} remaining
-                        {identified.combined.coilsOver > 0 ? ` · ${identified.combined.coilsOver} over` : ''}</span>
-                    </div>
-                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-                      <span className="block text-slate-400 font-bold uppercase tracking-wider">Payable by you</span>
-                      <b className="text-slate-900">{formatCurrency(identified.combined.totalPayable)}</b>
+                      <span className="block text-slate-400 font-bold uppercase tracking-wider">Credit outstanding</span>
+                      <b className="text-slate-900">
+                        {identified.creditOutstanding != null
+                          ? formatCurrency(identified.creditOutstanding)
+                          : '—'}
+                      </b>
+                      <span className="block text-slate-600">All shop credit, including this month&apos;s price to pay</span>
                     </div>
                     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
                       <span className="block text-slate-400 font-bold uppercase tracking-wider">Allowance expense</span>
                       <b className="text-slate-900">{formatCurrency(identified.combined.allowanceExpenseTotal)}</b>
-                      <span className="block text-slate-600">Non-cash, at weighted-average cost</span>
+                      <span className="block text-slate-600">Non-cash, at weighted-average cost — not added to price to pay</span>
                     </div>
                   </div>
                   <h3 className="text-sm font-bold text-slate-900">
@@ -293,7 +328,13 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
                             {entry.ml > 0 ? `${entry.ml}ml` : ''}
                             {entry.ml > 0 && entry.coils > 0 ? ' · ' : ''}
                             {entry.coils > 0 ? `${entry.coils} coil` : ''}
-                            {entry.amountPayable > 0 ? ` · payable ${formatCurrency(entry.amountPayable)}` : ''}
+                            {(entry.mlWithin > 0 || entry.coilsWithin > 0)
+                              ? ` · within ${entry.ml > 0 ? `${entry.mlWithin}ml` : `${entry.coilsWithin} coil`}` : ''}
+                            {(entry.mlOver > 0 || entry.coilsOver > 0)
+                              ? ` · over ${entry.ml > 0 ? `${entry.mlOver}ml` : `${entry.coilsOver} coil`} × ${formatCurrency(entry.chargeRate)}${entry.ml > 0 ? `/ml ${identified.profile.overuseChargeMode === 'custom' ? 'custom rate' : 'sale price'}` : ` ${identified.profile.overuseChargeMode === 'custom' ? 'custom amount' : 'selling price'}`} = ${formatCurrency(entry.overCharge)}`
+                              : ''}
+                            {entry.benefitCharge > 0 ? ` · benefit charge ${formatCurrency(entry.benefitCharge)}` : ''}
+                            {entry.amountPayable > 0 ? ` · total charge ${formatCurrency(entry.amountPayable)}` : ' · no employee charge'}
                             {entry.allowanceExpenseAmount > 0
                               ? ` · allowance expense ${formatCurrency(entry.allowanceExpenseAmount)}`
                               : ''}
@@ -311,24 +352,30 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
               <>
               <div className="grid grid-cols-2 gap-3">
                 <div><label className={labelCls}>Add</label>
-                  <select className={inputCls} value={kind} onChange={e => setKind(e.target.value as any)}>
+                  <select className={inputCls} value={kind} onChange={e => { setKind(e.target.value as any); setProductId(''); setOveruseConfirmed(false); }}>
                     <option value="ml">ml refill</option>
                     <option value="coil">Coil</option>
                   </select></div>
                 <div><label className={labelCls}>{kind === 'ml' ? 'ml quantity' : 'Coils'}</label>
                   <input type="number" min={0} step={kind === 'ml' ? 0.5 : 1} className={inputCls}
-                    value={quantity} onChange={e => setQuantity(Number(e.target.value))} /></div>
+                    value={quantity} onChange={e => { setQuantity(Number(e.target.value)); setOveruseConfirmed(false); }} /></div>
               </div>
               <div><label className={labelCls}>{kind === 'ml' ? 'Flavour (stock deducted, no sale)' : 'Coil (stock deducted, no sale)'}</label>
                 <input className={inputCls} value={productSearch}
                   onChange={e => setProductSearch(e.target.value)} placeholder="Search…" />
                 <select className={cn(inputCls, 'mt-2')} value={productId}
-                  onChange={e => setProductId(e.target.value)}>
+                  onChange={e => { setProductId(e.target.value); setOveruseConfirmed(false); }}>
                   <option value="">Select {kind === 'ml' ? 'flavour' : 'coil'}…</option>
                   {visibleProducts.map(pr => (
                     <option key={pr.id} value={pr.id}>
                       {pr.name} · stock {pr.stockQuantity ?? 0}{kind === 'ml' ? 'ml' : ' pc'}
-                      {kind === 'coil' ? ` · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}` : ''}
+                      {kind === 'coil'
+                        ? identified.profile.overuseChargeMode === 'custom'
+                          ? ` · over-coil ${identified.profile.customOverCoilAmount == null ? 'sale price' : `custom ${formatCurrency(identified.profile.customOverCoilAmount)}/coil`} · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}`
+                          : ` · selling price ${formatCurrency(Number(pr.sellingPrice || 0))} · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}`
+                        : identified.profile.overuseChargeMode === 'custom'
+                          ? ` · custom over-ml ${formatCurrency(identified.profile.customOverMlRate ?? 0)}/ml`
+                          : ` · refill sale price ${formatCurrency(Number(pr.pricePerMl) > 0 ? Number(pr.pricePerMl) : 100)}/ml`}
                     </option>
                   ))}
                 </select></div>
@@ -341,12 +388,70 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
                       <> ({coilPreview.withinBenefit} benefit coil × {formatCurrency(identified!.profile.coilPrice)} employee pays)</>
                     )}
                     {coilPreview.overBenefit > 0 && (
-                      <> · {coilPreview.overBenefit} over-benefit coil at selling price</>
+                      <> · {coilPreview.overBenefit} over-benefit coil at {identified!.profile.overuseChargeMode === 'custom' ? 'custom amount' : 'selling price'}</>
                     )}</p>
                   <p>Non-cash Employee Allowance expense: <b>{formatCurrency(coilPreview.allowanceExpense)}</b>
                     {coilPreview.costMissing
                       ? ' · COST MISSING in Products, admin must fix weighted-average cost'
                       : ' (weighted-average cost minus employee pays)'}</p>
+                </div>
+              )}
+              {entryPreview && selectedProduct && (
+                <div className={cn('border rounded-xl px-3 py-3 text-xs space-y-1',
+                  entryPreview.overQuantity > 0
+                    ? 'bg-amber-50 border-amber-200 text-amber-800'
+                    : 'bg-slate-50 border-slate-200 text-slate-600')}>
+                  <p className="font-bold text-slate-900">Charge calculation — {selectedProduct.name}</p>
+                  <p>
+                    Monthly allowance {entryPreview.allowance}{kind === 'ml' ? 'ml' : ' coil'} ·
+                    already used {entryPreview.usedBefore}{kind === 'ml' ? 'ml' : ' coil'} ·
+                    remaining before {entryPreview.remainingBefore}{kind === 'ml' ? 'ml' : ' coil'}
+                    {entryPreview.overBefore > 0 && <> · already over {entryPreview.overBefore}{kind === 'ml' ? 'ml' : ' coil'}</>}
+                  </p>
+                  <p>
+                    This entry {entryPreview.quantity}{kind === 'ml' ? 'ml' : ' coil'} =
+                    within allowance {entryPreview.withinQuantity}{kind === 'ml' ? 'ml' : ' coil'} +
+                    over allowance {entryPreview.overQuantity}{kind === 'ml' ? 'ml' : ' coil'}
+                  </p>
+                  {kind === 'ml' ? (
+                    <p>
+                      Over-ml {entryPreview.overuseChargeMode === 'custom' ? 'custom rate' : 'sale price'}: <b>{formatCurrency(entryPreview.chargeRate)}/ml</b>
+                      {' '}({entryPreview.overuseChargeMode === 'custom' ? 'admin custom amount' : `${selectedProduct.name} refill sale price`}) ·
+                      over charge {entryPreview.overQuantity}ml × {formatCurrency(entryPreview.chargeRate)}
+                      {' '}= <b>{formatCurrency(entryPreview.overCharge)}</b>
+                    </p>
+                  ) : (
+                    <p>
+                      Benefit coil charge {formatCurrency(entryPreview.benefitCharge)} ·
+                      over-coil {entryPreview.overuseChargeMode === 'custom' ? 'custom amount' : 'selling price'} <b>{formatCurrency(entryPreview.chargeRate)}/coil</b> ·
+                      over charge {entryPreview.overQuantity} × {formatCurrency(entryPreview.chargeRate)}
+                      {' '}= <b>{formatCurrency(entryPreview.overCharge)}</b>
+                    </p>
+                  )}
+                  <p>
+                    Charge for this entry: <b>{formatCurrency(entryPreview.entryCharge)}</b> ·
+                    total charge this month after: <b>{formatCurrency(entryPreview.monthChargeAfter)}</b>
+                    {' '}(before {formatCurrency(entryPreview.monthChargeBefore)})
+                  </p>
+                  <p>
+                    After entry: used {entryPreview.usedAfter}/{entryPreview.allowance}{kind === 'ml' ? 'ml' : ' coil'} ·
+                    remaining {entryPreview.remainingAfter}{kind === 'ml' ? 'ml' : ' coil'}
+                    {entryPreview.overAfter > 0 && <> · <b>{entryPreview.overAfter}{kind === 'ml' ? 'ml' : ' coil'} over</b></>}
+                  </p>
+                  <p>
+                    Allowance expense at cost (separate, non-cash): {formatCurrency(entryPreview.allowanceExpense)}
+                    {entryPreview.costMissing ? ' · COST MISSING' : ''}
+                  </p>
+                  {entryPreview.blocked && (
+                    <p className="font-bold text-rose-700">
+                      Overuse is blocked for your profile. This entry cannot be recorded — ask admin.
+                    </p>
+                  )}
+                  {entryPreview.needsOveruseConfirmation && !overuseConfirmed && (
+                    <p className="font-bold">
+                      You are over allowance. Confirm the {entryPreview.overuseChargeMode === 'custom' ? 'custom' : 'sale-price'} charge above to record this entry.
+                    </p>
+                  )}
                 </div>
               )}
               {warning && (
@@ -359,9 +464,13 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
                   {result}
                 </p>
               )}
-              <button disabled={busy || !(quantity > 0) || !productId} onClick={record}
+              <button disabled={busy || !(quantity > 0) || !productId || !!entryPreview?.blocked} onClick={record}
                 className="w-full py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl disabled:opacity-40">
-                {busy ? 'Recording…' : `Add ${quantity}${kind === 'ml' ? 'ml' : ' coil'}`}
+                {busy ? 'Recording…'
+                  : entryPreview?.blocked ? 'Overuse blocked — ask admin'
+                  : entryPreview?.needsOveruseConfirmation && !overuseConfirmed
+                    ? `Confirm overuse charge ${formatCurrency(entryPreview.entryCharge)} and record`
+                    : `Add ${quantity}${kind === 'ml' ? 'ml' : ' coil'}${entryPreview && entryPreview.entryCharge > 0 ? ` · charge ${formatCurrency(entryPreview.entryCharge)}` : ''}`}
               </button>
               </>
               )}
