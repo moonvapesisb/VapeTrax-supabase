@@ -36,6 +36,7 @@ import {
   listTransfers,
   newClientMutationId,
   previewTransfer,
+  reverseStockTransfer,
   transferBottleMl,
   transferDefinitelyNotSaved,
   transferStock,
@@ -48,6 +49,7 @@ import {
   type TransferPreview,
 } from '../lib/transfers';
 import { cn, formatCurrency } from '../lib/utils';
+import { transferLineValue, transferTotals } from '../lib/transferValue';
 
 const OFFLINE_MESSAGE = 'Transfers need internet';
 const MAX_QTY = 10000;
@@ -211,7 +213,7 @@ const Transfers: React.FC = () => {
           </div>
           <div>
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Shop Transfers</h1>
-            <p className="text-slate-500 text-sm">Send stock to a linked shop: it leaves this shop and arrives there in one step.</p>
+            <p className="text-slate-500 text-sm">Send stock to a linked shop at last purchase price: receivable and payable post automatically.</p>
           </div>
         </div>
       </div>
@@ -637,6 +639,7 @@ const NewTransferSection: React.FC<{
     if (!p) problem = 'This product is no longer on this device. Remove it.';
     else if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) problem = `Enter a whole number from 1 to ${MAX_QTY}.`;
     else if (isLiquid && !size) problem = 'This e-liquid has no bottle size (ml). Set it on the Products page first.';
+    else if (!(Number(p.lastPurchasePrice) > 0)) problem = 'No last purchase price. Add an inventory purchase or set Last Purchase Price in Products first.';
     else {
       if (moved > available) {
         const text = isLiquid
@@ -673,7 +676,7 @@ const NewTransferSection: React.FC<{
     setPreviewing(true);
     try {
       const ids = lines.map(l => l.productId);
-      const [pv, liveStock] = await Promise.all([previewTransfer(toShop, ids), fetchLiveStock(shopId, ids)]);
+      const [pv, liveStock] = await Promise.all([previewTransfer(toShop, lines.map(l => ({ productId: l.productId, quantity: Number(l.qty) }))), fetchLiveStock(shopId, ids)]);
       if (seq !== previewSeq.current) return; // the draft changed meanwhile
       setPreview(pv);
       setLive(liveStock);
@@ -774,7 +777,7 @@ const NewTransferSection: React.FC<{
         res.transferId,
         res.status === 'duplicate'
           ? 'This transfer was already saved earlier. Nothing was sent twice.'
-          : `Sent ${res.lines.length} product(s) to ${res.toShopName || toShopName}.`,
+          : `Sent ${res.lines.length} product(s) to ${res.toShopName || toShopName}. ${res.receivableAccountName || 'Receivable'} +${rupees(res.postedTotal)}; ${res.payableAccountName || 'Payable'} +${rupees(res.postedTotal)} owed.`,
         ids,
         liquidIds,
       );
@@ -898,6 +901,7 @@ const NewTransferSection: React.FC<{
                     {p.category || 'no category'} - in stock {liquid
                       ? `${fmtNum(stockNow)} ml${size ? `, ${sealed} sealed bottle(s) of ${size} ml recorded` : ', no bottle size'}`
                       : `${fmtNum(stockNow)} pcs`}
+                    {' · Last purchase '}{Number(p.lastPurchasePrice) > 0 ? formatCurrency(Number(p.lastPurchasePrice)) : 'not set'}
                   </p>
                 </div>
                 <button type="button" className={buttonQuiet} onClick={() => addLine(p.id)} disabled={!online || locked}>
@@ -918,6 +922,8 @@ const NewTransferSection: React.FC<{
                 <th className="px-4 py-3 font-bold">Quantity</th>
                 <th className="px-4 py-3 font-bold">Moves</th>
                 <th className="px-4 py-3 font-bold">Available here</th>
+                <th className="px-4 py-3 font-bold">Last purchase</th>
+                <th className="px-4 py-3 font-bold">Transfer value</th>
                 <th className="px-4 py-3" />
               </tr>
             </thead>
@@ -955,6 +961,13 @@ const NewTransferSection: React.FC<{
                       <span className="block text-xs text-amber-600">{fmtNum(c.liveRow.pending)} held by unsynced sales</span>
                     )}
                   </td>
+                  <td className="px-4 py-3 text-sm text-slate-700">
+                    {Number(c.p?.lastPurchasePrice) > 0 ? formatCurrency(Number(c.p.lastPurchasePrice)) : <span className="text-rose-600 font-semibold">Not set</span>}
+                    {c.p?.lastPurchaseAt && <span className="block text-xs text-slate-500">{fmtDate(c.p.lastPurchaseAt)}</span>}
+                  </td>
+                  <td className="px-4 py-3 text-sm font-semibold text-slate-900">
+                    {transferLineValue(c.qty, c.p?.lastPurchasePrice) === null ? '-' : formatCurrency(transferLineValue(c.qty, c.p?.lastPurchasePrice) || 0)}
+                  </td>
                   <td className="px-4 py-3 text-right">
                     <button type="button" className="text-slate-400 hover:text-rose-600 disabled:opacity-40" onClick={() => removeLine(c.productId)} disabled={locked} aria-label="Remove line">
                       <Trash2 size={16} />
@@ -983,6 +996,14 @@ const NewTransferSection: React.FC<{
       {preview && previewFits && (
         <div className="rounded-xl border border-violet-100 bg-violet-50/40 p-4 space-y-3">
           <p className="text-sm font-bold text-slate-800">At {preview.toShopName}</p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+            <div className="rounded-xl bg-white/70 p-3"><span className="block text-xs text-slate-500">Transfer value (last purchase price)</span><strong>{formatCurrency(preview.totalValue ?? transferTotals(preview.lines).totalValue)}</strong><span className="block text-xs text-slate-500">Posted {rupees(preview.postedTotal ?? transferTotals(preview.lines).postedTotal)}{preview.roundingDifference ? ` · rounding ${formatCurrency(preview.roundingDifference)}` : ''}</span></div>
+            <div className="rounded-xl bg-white/70 p-3"><span className="block text-xs text-slate-500">This shop receivable</span><strong>{preview.receivableAccountName || 'Receivable'} +{rupees(preview.postedTotal)}</strong></div>
+            <div className="rounded-xl bg-white/70 p-3"><span className="block text-xs text-slate-500">Other shop payable</span><strong>{preview.payableAccountName || 'Payable'} +{rupees(preview.postedTotal)} owed</strong></div>
+          </div>
+          {(preview.missingLastPurchasePrice?.length || 0) > 0 && (
+            <p className="text-sm font-semibold text-rose-700">Missing last purchase price: {preview.missingLastPurchasePrice?.join(', ')}. Transfer is blocked; weighted-average cost is not used.</p>
+          )}
           {liveFailed && (
             <p className="text-xs text-amber-700">Live stock could not be read, so this device's copy is shown. The server still refuses a transfer if stock is short.</p>
           )}
@@ -993,6 +1014,9 @@ const NewTransferSection: React.FC<{
                   <th className="px-3 py-2 font-bold">Product</th>
                   <th className="px-3 py-2 font-bold">Arrives as</th>
                   <th className="px-3 py-2 font-bold">Their stock</th>
+                  <th className="px-3 py-2 font-bold">Qty</th>
+                  <th className="px-3 py-2 font-bold">Last purchase</th>
+                  <th className="px-3 py-2 font-bold">Value</th>
                   <th className="px-3 py-2 font-bold">Their price</th>
                 </tr>
               </thead>
@@ -1007,6 +1031,12 @@ const NewTransferSection: React.FC<{
                       <td className="px-3 py-2 text-sm font-semibold text-slate-900">{l.productName || l.fromProductId}</td>
                       <td className={cn('px-3 py-2 text-sm', l.problem ? 'text-rose-600' : 'text-slate-700')}>{matchText(l)}</td>
                       <td className="px-3 py-2 text-sm text-slate-700">{fmtNum(before)} {'->'} {fmtNum(after)} {unit}</td>
+                      <td className="px-3 py-2 text-sm text-slate-700">{l.quantity ?? c?.qty ?? '-'}</td>
+                      <td className="px-3 py-2 text-sm text-slate-700">
+                        {Number(l.lastPurchasePrice) > 0 ? formatCurrency(Number(l.lastPurchasePrice)) : <span className="text-rose-600 font-semibold">Not set</span>}
+                        {l.priceDate && <span className="block text-xs text-slate-500">{fmtDate(l.priceDate)}{l.priceSource ? ` · ${l.priceSource.replace(/_/g, ' ')}` : ''}</span>}
+                      </td>
+                      <td className="px-3 py-2 text-sm font-semibold text-slate-900">{l.transferValue == null ? '-' : formatCurrency(Number(l.transferValue))}</td>
                       <td className="px-3 py-2 text-sm text-slate-700">
                         {l.toProductId
                           ? <>{rupees(l.toSellingPrice)}{l.isLiquid && num(l.toPricePerMl) > 0 ? ` (${rupees(l.toPricePerMl)}/ml)` : ''} <span className="text-xs text-slate-500">unchanged</span></>
@@ -1019,7 +1049,7 @@ const NewTransferSection: React.FC<{
             </table>
           </div>
           <p className="text-xs text-slate-500">
-            Their cost becomes the average of their stock and what you send. Their selling prices are never changed.
+            Their inventory cost becomes weighted average using last purchase price as incoming cost. Receivable/payable post automatically; no manual amount. Their selling prices are never changed.
           </p>
         </div>
       )}
@@ -1057,6 +1087,7 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
   const [open, setOpen] = useState<Record<string, ItemsState>>({});
   const [updating, setUpdating] = useState(false);
   const [deviceError, setDeviceError] = useState<string | null>(null);
+  const [reversingId, setReversingId] = useState<string | null>(null);
   const updatingRef = useRef(false);
 
   /**
@@ -1151,6 +1182,28 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
     }
   };
 
+  const reverse = async (t: StockTransfer) => {
+    if (!online || reversingId) return;
+    const reason = window.prompt(
+      `Reverse this transfer? Stock, bottles, receiver cost, ${t.receivableAccountName || 'receivable'} and ${t.payableAccountName || 'payable'} will be reversed. Optional reason:`,
+      '',
+    );
+    if (reason === null) return;
+    setReversingId(t.id);
+    try {
+      const res = await reverseStockTransfer(t.id, reason);
+      toast.success(res.status === 'duplicate'
+        ? 'This transfer was already reversed.'
+        : `Transfer reversed. Receivable and payable reduced by ${rupees(res.postedTotal)}.`, { duration: 7000 });
+      await load();
+      void updateDeviceStock([t], false);
+    } catch (e) {
+      toast.error(errorText(e), { duration: 9000 });
+    } finally {
+      setReversingId(null);
+    }
+  };
+
   return (
     <section className={sectionCard}>
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1209,9 +1262,13 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
                       {sent ? `to ${t.toShopName || 'linked shop'}` : `from ${t.fromShopName || 'linked shop'}`}
                     </span>
                     <span className="text-xs text-slate-500">{t.lineCount} product(s)</span>
+                    {t.status === 'reversed' && <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-widest bg-slate-100 text-slate-600">Reversed</span>}
+                    {t.postedTotal != null && <span className="text-xs font-semibold text-slate-700">{rupees(t.postedTotal)}</span>}
                   </div>
                   <div className="text-xs text-slate-500 sm:text-right">
                     {fmtDate(t.createdAt)}{t.createdByName ? ` - ${t.createdByName}` : ''}
+                    {t.totalValue != null && <span className="block">Value {formatCurrency(Number(t.totalValue))} · {t.receivableAccountName || 'Receivable'} / {t.payableAccountName || 'Payable'}</span>}
+                    {t.status === 'reversed' && <span className="block">Reversed {fmtDate(t.reversedAt)}{t.reversedByName ? ` by ${t.reversedByName}` : ''}{t.reversalReason ? ` · ${t.reversalReason}` : ''}</span>}
                     {t.note && <span className="block italic">"{t.note}"</span>}
                   </div>
                 </button>
@@ -1221,6 +1278,18 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
                 )}
                 {Array.isArray(state) && (
                   <div className="px-4 pb-4 overflow-x-auto">
+                    {t.status === 'completed' && t.postedTotal != null && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+                        <p className="text-xs text-slate-600">
+                          {t.receivableAccountName || 'Receivable'} +{rupees(t.postedTotal)} · {t.payableAccountName || 'Payable'} +{rupees(t.postedTotal)} owed
+                          {t.roundingDifference ? ` · exact ${formatCurrency(Number(t.totalValue || 0))}, rounding ${formatCurrency(Number(t.roundingDifference))}` : ''}
+                        </p>
+                        <button type="button" className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 text-sm font-semibold"
+                          onClick={() => void reverse(t)} disabled={!online || reversingId === t.id}>
+                          {reversingId === t.id ? 'Reversing...' : 'Reverse transfer'}
+                        </button>
+                      </div>
+                    )}
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="text-slate-500 text-[10px] uppercase tracking-widest">
@@ -1228,7 +1297,8 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
                           <th className="px-3 py-2 font-bold">Quantity</th>
                           <th className="px-3 py-2 font-bold">Stock moved</th>
                           <th className="px-3 py-2 font-bold">At the receiving shop</th>
-                          <th className="px-3 py-2 font-bold">Cost each</th>
+                          <th className="px-3 py-2 font-bold">Last purchase</th>
+                          <th className="px-3 py-2 font-bold">Transfer value</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -1250,7 +1320,11 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
                                 {i.toProductName || i.toProductId}
                                 {i.createdProduct && <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-600">new product</span>}
                               </td>
-                              <td className="px-3 py-2 text-sm text-slate-700">{i.costPerUnit === null ? '-' : formatCurrency(num(i.costPerUnit))}</td>
+                              <td className="px-3 py-2 text-sm text-slate-700">
+                                {i.lastPurchasePrice == null ? (i.costPerUnit === null ? '-' : formatCurrency(num(i.costPerUnit))) : formatCurrency(num(i.lastPurchasePrice))}
+                                {i.priceDate && <span className="block text-xs text-slate-500">{fmtDate(i.priceDate)}{i.priceSource ? ` · ${i.priceSource.replace(/_/g, ' ')}` : ''}</span>}
+                              </td>
+                              <td className="px-3 py-2 text-sm font-semibold text-slate-900">{i.transferValue == null ? '-' : formatCurrency(num(i.transferValue))}</td>
                             </tr>
                           );
                         })}

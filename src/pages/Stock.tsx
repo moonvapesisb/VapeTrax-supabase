@@ -470,7 +470,6 @@ const Stock: React.FC = () => {
         );
 
         const timestampIso = new Date().toISOString();
-
         if (existingProduct) {
           // Add to the live server stock, not the device's possibly out-of-date copy.
           const liveRow = (await fetchLiveStock(shopId, [existingProduct.id]))?.get(existingProduct.id);
@@ -880,7 +879,16 @@ const Stock: React.FC = () => {
                       {product.category}
                     </span>
                   </td>
-                  {isAdmin && <td className="px-6 py-4 text-sm text-slate-500 font-medium">{formatCurrency(product.costPrice)}</td>}
+                  {isAdmin && (
+                    <td className="px-6 py-4 text-sm text-slate-500 font-medium">
+                      {formatCurrency(product.costPrice)}
+                      <span className="block text-xs text-slate-400">
+                        Last purchase: {Number(product.lastPurchasePrice) > 0 ? formatCurrency(Number(product.lastPurchasePrice)) : 'not set'}
+                        {product.lastPurchaseAt ? ` · ${new Date(product.lastPurchaseAt).toLocaleDateString('en-GB')}` : ''}
+                        {product.lastPurchaseSource ? ` · ${String(product.lastPurchaseSource).replace(/_/g, ' ')}` : ''}
+                      </span>
+                    </td>
+                  )}
                   <td className="px-6 py-4 text-sm text-slate-900 font-bold">{formatCurrency(product.sellingPrice)}</td>
                   <td className="px-6 py-4">
                     <span className={cn(
@@ -1325,6 +1333,8 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
     stockQuantity: isEditing ? (product?.stockQuantity || 0) : '',
     bottleSize: product?.bottleSize || (product ? '' : '30'),
     deadLevel: product?.minStockLevel ?? product?.lowStockAlert ?? '',
+    lastPurchasePrice: product?.manualLastPurchasePrice ?? product?.lastPurchasePrice ?? '',
+    lastPurchaseDate: String(product?.manualLastPurchaseAt || product?.lastPurchaseAt || '').slice(0, 10),
     pricePerMl: isEditing ? (product?.pricePerMl || 0) : 100
   });
   const [addBottleCount, setAddBottleCount] = useState<number | string>('');
@@ -1358,6 +1368,20 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
       return;
     }
 
+    const initialLastPurchasePrice = product?.manualLastPurchasePrice ?? product?.lastPurchasePrice ?? '';
+    const initialLastPurchaseDate = String(product?.manualLastPurchaseAt || product?.lastPurchaseAt || '').slice(0, 10);
+    const lastPurchaseChanged =
+      String(formData.lastPurchasePrice) !== String(initialLastPurchasePrice) ||
+      String(formData.lastPurchaseDate || '') !== initialLastPurchaseDate;
+    if (lastPurchaseChanged && userRole !== 'admin') {
+      toast.error('Only admin can set or correct Last Purchase Price.');
+      return;
+    }
+    if (formData.lastPurchasePrice !== '' && !(Number(formData.lastPurchasePrice) > 0)) {
+      toast.error('Last Purchase Price must be greater than 0, or blank to clear a manual correction.');
+      return;
+    }
+
     setSaving(true);
     // Set once the product row itself is saved, so a later failure (bottles, log)
     // is reported as such and never leads to adding the same product twice.
@@ -1366,6 +1390,21 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
       const actorMeta = buildActorMeta({ currentUser, userRole });
       const finalUnit = formData.category === 'e-liquid' ? 'bottle' : 'piece';
       const timestampIso = new Date().toISOString();
+      const applyLastPurchasePrice = async (savedId: string) => {
+        if (!lastPurchaseChanged) return;
+        const price = formData.lastPurchasePrice === '' ? null : Number(formData.lastPurchasePrice);
+        const { error } = await supabase.rpc('set_product_last_purchase_price', {
+          p_product_id: savedId,
+          p_price: price,
+          p_at: price === null
+            ? null
+            : formData.lastPurchaseDate
+              ? `${formData.lastPurchaseDate}T12:00:00+05:00`
+              : timestampIso,
+        });
+        if (error) throw new Error(`Last Purchase Price was not saved: ${error.message}`);
+      };
+
 
       if (isEditing) {
         const isELiquid = formData.category === 'e-liquid';
@@ -1462,6 +1501,7 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
           );
         }
         savedProductId = product.id;
+        await applyLastPurchasePrice(product.id);
 
         if (isELiquid && bottlesToAdd > 0) {
           const bottles = [];
@@ -1674,6 +1714,7 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
 
         await mustWrite('Saving the product', supabase.from('products').insert(productData));
         savedProductId = newProductId;
+        await applyLastPurchasePrice(newProductId);
 
         await mustWrite('Saving the stock log', supabase.from('inventory_logs').insert({
           id: crypto.randomUUID(),
@@ -1793,7 +1834,7 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
           {/* Cost + Selling Price */}
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Cost Price (Rs)</label>
+              <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Cost Price (weighted average, Rs)</label>
               <input 
                 required
                 type="number" 
@@ -1817,6 +1858,28 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
               />
             </div>
           </div>
+
+          {userRole === 'admin' && (
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Last Purchase Price (Rs)</label>
+                <input type="number" min={0} step="0.01" value={formData.lastPurchasePrice}
+                  onChange={(e) => setFormData({ ...formData, lastPurchasePrice: e.target.value })}
+                  onFocus={handleNumericFocus} placeholder="Not set"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:ring-2 focus:ring-violet-500/20 outline-none transition-all" />
+                <p className="text-[10px] text-slate-500">
+                  Used for stock-transfer receivable/payable. Inventory purchases update it automatically; editing here saves a manual correction. Blank clears only the manual correction.
+                  {product?.lastPurchaseSource ? ` Current source: ${String(product.lastPurchaseSource).replace(/_/g, ' ')}.` : ''}
+                </p>
+              </div>
+              <div className="space-y-2">
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Last Purchase Date</label>
+                <input type="date" value={formData.lastPurchaseDate}
+                  onChange={(e) => setFormData({ ...formData, lastPurchaseDate: e.target.value })}
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:ring-2 focus:ring-violet-500/20 outline-none transition-all" />
+              </div>
+            </div>
+          )}
 
           {/* Dead level (reorder level); blank deletes/clears it on edit */}
           <div className="space-y-2">
