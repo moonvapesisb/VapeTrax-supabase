@@ -27,7 +27,8 @@ import {
   Landmark,
   ArrowLeftRight,
   KeyRound,
-  Zap
+  Zap,
+  ClipboardCheck
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useConnectivity } from '../../hooks/useConnectivity';
@@ -124,6 +125,7 @@ const Sidebar: React.FC = () => {
     { name: 'Credit / Customers', path: '/customers', icon: Users, roles: ['admin', 'cashier'] },
     { name: 'Employee Allowance', path: '/employee-allowance', icon: KeyRound, roles: ['admin', 'cashier'] },
     { name: 'Utilities', path: '/utilities', icon: Zap, roles: ['admin', 'cashier'] },
+    { name: 'Account Reconciliation', path: '/account-reconciliation', icon: ClipboardCheck, roles: ['admin', 'cashier'] },
     { name: 'Inventory Logs', path: '/inventory-logs', icon: ClipboardList, roles: ['admin', 'cashier'] },
   ];
 
