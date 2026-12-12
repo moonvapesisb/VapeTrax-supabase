@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, X, Trash2, Repeat } from 'lucide-react';
+import { Plus, X, Trash2, Repeat, Pencil } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import toast from 'react-hot-toast';
 import { formatCurrency, cn } from '../../lib/utils';
@@ -10,7 +10,8 @@ import {
   fetchInventoryExpenseIds, createVendor, createBill,
   payBill, createRecurringBill, generateDueBills, billBalance, isOverdue,
   deleteBill, deleteRecurringBill, setRecurringBillActive, deleteVendor,
-  updateVendor, reverseBillPayment,
+  updateVendor, reverseBillPayment, fetchBillItems, updateBill,
+  updateRecurringBill,
   type VendorRow, type BillRow, type RecurringBillRow, type BillItemInput,
   type BillPaymentRow,
 } from '../../lib/bills';
@@ -107,6 +108,7 @@ export const VendorsPanel: React.FC<{
 }> = ({ shopId, isAdmin, vendors, bills, reload }) => {
   const [deleting, setDeleting] = useState<VendorRow | null>(null);
   const [toggling, setToggling] = useState<VendorRow | null>(null);
+  const [editing, setEditing] = useState<VendorRow | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({ name: '', phone: '', email: '', notes: '' });
   const [saving, setSaving] = useState(false);
@@ -121,18 +123,23 @@ export const VendorsPanel: React.FC<{
     if (!shopId || !form.name.trim()) return;
     setSaving(true);
     try {
-      await createVendor({ shopId, ...form });
-      toast.success('Vendor added'); setShowAdd(false);
+      if (editing) {
+        await updateVendor({ id: editing.id, shopId, ...form, isActive: editing.isActive });
+        toast.success('Vendor updated'); setEditing(null);
+      } else {
+        await createVendor({ shopId, ...form });
+        toast.success('Vendor added'); setShowAdd(false);
+      }
       setForm({ name: '', phone: '', email: '', notes: '' });
       await reload();
-    } catch (err) { toast.error(friendlyError(err, 'Vendor could not be added.')); }
+    } catch (err) { toast.error(friendlyError(err, editing ? 'Vendor could not be updated.' : 'Vendor could not be added.')); }
     finally { setSaving(false); }
   };
 
   return (
     <div className="space-y-4">
       <div className="flex justify-end">
-        <button onClick={() => setShowAdd(true)} className="flex items-center gap-2 px-5 py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl text-sm uppercase tracking-wider">
+        <button onClick={() => { setForm({ name: '', phone: '', email: '', notes: '' }); setShowAdd(true); }} className="flex items-center gap-2 px-5 py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl text-sm uppercase tracking-wider">
           <Plus size={18} /> Add Vendor
         </button>
       </div>
@@ -153,6 +160,12 @@ export const VendorsPanel: React.FC<{
                 <td className="px-6 py-4 text-right">
                   {isAdmin && (
                     <span className="inline-flex gap-2">
+                      <button aria-label={`Edit vendor ${v.name}`}
+                        onClick={() => {
+                          setForm({ name: v.name, phone: v.phone ?? '', email: v.email ?? '', notes: v.notes ?? '' });
+                          setEditing(v);
+                        }}
+                        className="p-2 text-slate-400 hover:text-violet-600"><Pencil size={18} /></button>
                       <button onClick={() => setToggling(v)}
                         className="px-3 py-2 bg-white border border-slate-200 text-slate-700 rounded-lg text-xs font-bold uppercase tracking-wider">
                         {v.isActive ? 'Deactivate' : 'Reactivate'}
@@ -168,8 +181,9 @@ export const VendorsPanel: React.FC<{
         </table>
         {vendors.length === 0 && <div className="py-16 text-center text-slate-400 font-medium">No vendors yet. Add one to create bills.</div>}
       </div>
-      {showAdd && (
-        <Modal title="Add Vendor" onClose={() => setShowAdd(false)}>
+      {(showAdd || editing) && (
+        <Modal title={editing ? `Edit Vendor — ${editing.name}` : 'Add Vendor'}
+          onClose={() => { setShowAdd(false); setEditing(null); }}>
           <form onSubmit={submit} className="p-6 space-y-4">
             {(['name', 'phone', 'email', 'notes'] as const).map(f => (
               <div key={f} className="space-y-2">
@@ -179,7 +193,7 @@ export const VendorsPanel: React.FC<{
               </div>
             ))}
             <button disabled={saving} className="w-full py-4 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl uppercase tracking-widest text-xs disabled:opacity-50">
-              {saving ? 'Saving...' : 'Add Vendor'}
+              {saving ? 'Saving...' : editing ? 'Save Vendor' : 'Add Vendor'}
             </button>
           </form>
         </Modal>
@@ -230,6 +244,8 @@ export const BillsPanel: React.FC<{
   const [showCreate, setShowCreate] = useState(false);
   const [showRecurring, setShowRecurring] = useState(false);
   const [paying, setPaying] = useState<BillRow | null>(null);
+  const [editingBill, setEditingBill] = useState<BillRow | null>(null);
+  const [editingRecurring, setEditingRecurring] = useState<RecurringBillRow | null>(null);
   const [deletingBill, setDeletingBill] = useState<BillRow | null>(null);
   const [deletingRecurring, setDeletingRecurring] = useState<RecurringBillRow | null>(null);
   const [togglingRecurring, setTogglingRecurring] = useState<RecurringBillRow | null>(null);
@@ -261,7 +277,7 @@ export const BillsPanel: React.FC<{
           <Plus size={18} /> Create Bill
         </button>
       </div>
-      {!isAdmin && <p className="text-xs font-medium text-slate-500">Cashiers can create bills. Only the shop admin can pay, delete or reverse bills and recurring bills.</p>}
+      {!isAdmin && <p className="text-xs font-medium text-slate-500">Cashiers can create bills. Only the shop admin can pay, edit, delete or reverse bills and recurring bills.</p>}
       <div className="glass-card overflow-hidden">
         <div className="overflow-x-auto"><table className="w-full text-left">
           <thead><tr className="bg-slate-50/50 border-b border-slate-100">
@@ -285,6 +301,10 @@ export const BillsPanel: React.FC<{
                     <span className="inline-flex items-center gap-2">
                       {billBalance(b) > 0 && b.status !== 'void' && (
                         <button onClick={() => setPaying(b)} className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold uppercase tracking-wider">Pay</button>
+                      )}
+                      {b.status !== 'void' && (
+                        <button aria-label="Edit bill" onClick={() => setEditingBill(b)}
+                          className="p-2 text-slate-400 hover:text-violet-600"><Pencil size={18} /></button>
                       )}
                       <button aria-label="Delete bill" onClick={() => setDeletingBill(b)}
                         className="p-2 text-slate-400 hover:text-red-600"><Trash2 size={18} /></button>
@@ -314,6 +334,8 @@ export const BillsPanel: React.FC<{
                 </span>
                 {isAdmin && (
                   <>
+                    <button aria-label="Edit recurring bill" onClick={() => setEditingRecurring(r)}
+                      className="p-2 text-slate-400 hover:text-violet-600"><Pencil size={18} /></button>
                     <button onClick={() => setTogglingRecurring(r)}
                       className="px-3 py-1.5 bg-white border border-slate-200 text-slate-700 rounded-lg text-xs font-bold uppercase tracking-wider">
                       {r.isActive ? 'Pause' : 'Resume'}
@@ -361,6 +383,15 @@ export const BillsPanel: React.FC<{
       {showRecurring && shopId && (
         <RecurringBillModal shopId={shopId} vendors={vendors} categories={categories}
           onClose={() => setShowRecurring(false)} reload={reload} />
+      )}
+      {editingBill && shopId && (
+        <EditBillModal shopId={shopId} bill={editingBill} vendors={vendors}
+          categories={categories} onClose={() => setEditingBill(null)} reload={reload} />
+      )}
+      {editingRecurring && shopId && (
+        <RecurringBillModal shopId={shopId} vendors={vendors} categories={categories}
+          recurring={editingRecurring}
+          onClose={() => setEditingRecurring(null)} reload={reload} />
       )}
       {paying && shopId && (
         <PayBillModal shopId={shopId} bill={paying} accounts={accounts}
@@ -554,6 +585,168 @@ const CreateBillModal: React.FC<{
   );
 };
 
+const EditBillModal: React.FC<{
+  shopId: string; bill: BillRow; vendors: VendorRow[]; categories: string[];
+  onClose: () => void; reload: () => Promise<void>;
+}> = ({ shopId, bill, vendors, categories, onClose, reload }) => {
+  const products = useLiveQuery(
+    () => db.products.where('shopId').equals(shopId).toArray(), [shopId]) ?? [];
+  const isInventory = bill.kind === 'inventory';
+  const paid = Number(bill.amountPaid) || 0;
+  const initialBillDate = bill.billDate ? bill.billDate.slice(0, 10) : karachiToday();
+  const [vendorId, setVendorId] = useState(bill.vendorId);
+  const [category, setCategory] = useState(bill.category);
+  const [description, setDescription] = useState(bill.description ?? '');
+  const [amount, setAmount] = useState(String(bill.amount));
+  const [billDate, setBillDate] = useState(initialBillDate);
+  const [dueDate, setDueDate] = useState(bill.dueDate ?? '');
+  const [items, setItems] = useState<BillItemInput[]>([]);
+  const [itemsLoaded, setItemsLoaded] = useState(!isInventory);
+  const [saving, setSaving] = useState(false);
+  const itemsTotal = items.reduce((sum, i) => sum + (Number(i.units) || 0) * (Number(i.unitPrice) || 0), 0);
+  const newTotal = isInventory ? itemsTotal : Number(amount) || 0;
+  const belowPaid = paid > 0 && newTotal < paid;
+  // Current vendor stays selectable even if deactivated since.
+  const vendorOptions = vendors.filter(v => v.isActive || v.id === bill.vendorId);
+  const categoryOptions = categories.includes(category) ? categories : [category, ...categories];
+
+  useEffect(() => {
+    if (!isInventory) return;
+    let live = true;
+    fetchBillItems(bill.id)
+      .then(rows => {
+        if (!live) return;
+        setItems(rows.map(r => ({
+          productId: r.productId, units: Number(r.units), unitPrice: Number(r.unitPrice),
+        })));
+        setItemsLoaded(true);
+      })
+      .catch(err => { if (live) toast.error(friendlyError(err, 'Bill items could not be loaded.')); });
+    return () => { live = false; };
+  }, [bill.id, isInventory]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isInventory && (items.length === 0 || items.some(i => !i.productId || !(i.units > 0)))) {
+      toast.error('Choose an existing product and units for every line. New products are added in Products first.');
+      return;
+    }
+    if (belowPaid) {
+      toast.error(`Amount cannot go below ${formatCurrency(paid)} already paid. Reverse the payment first.`);
+      return;
+    }
+    setSaving(true);
+    try {
+      await updateBill({
+        shopId, billId: bill.id, vendorId, category, description,
+        amount: isInventory ? undefined : Number(amount),
+        // Unchanged date: send the original timestamp so the time
+        // of day (and daily-report day) does not shift.
+        billDate: billDate === initialBillDate ? bill.billDate : new Date(billDate).toISOString(),
+        dueDate: dueDate || null,
+        items: isInventory ? items : undefined,
+      });
+      toast.success(isInventory ? 'Bill updated and stock adjusted' : 'Bill updated');
+      onClose(); await reload();
+    } catch (err) { toast.error(friendlyError(err, 'Bill could not be updated.')); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <Modal title="Edit Bill" onClose={onClose} wide={isInventory}>
+      <form onSubmit={submit} className="p-6 space-y-4">
+        <div className="space-y-2"><label className={labelCls}>Vendor *</label>
+          <select required value={vendorId} disabled={paid > 0}
+            onChange={e => setVendorId(e.target.value)} className={inputCls}>
+            {vendorOptions.map(v => <option key={v.id} value={v.id}>{v.name}{v.isActive ? '' : ' (inactive)'}</option>)}
+          </select>
+          {paid > 0 && (
+            <p className="text-xs text-slate-500">
+              {formatCurrency(paid)} has already been paid to this vendor, so the vendor
+              cannot be changed. Reverse the payment first if the vendor is wrong.
+            </p>
+          )}</div>
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-2"><label className={labelCls}>Category</label>
+            <select value={category} onChange={e => setCategory(e.target.value)} className={inputCls}>
+              {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
+            </select></div>
+          <div className="space-y-2"><label className={labelCls}>Bill Date</label>
+            <input type="date" value={billDate} onChange={e => setBillDate(e.target.value)} className={inputCls} /></div>
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-2"><label className={labelCls}>Due Date</label>
+            <input type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} className={inputCls} /></div>
+          {!isInventory && (
+            <div className="space-y-2"><label className={labelCls}>Amount (Rs) *</label>
+              <input required type="number" min={1} step={1} value={amount}
+                onChange={e => setAmount(e.target.value)} className={inputCls} /></div>
+          )}
+        </div>
+        <div className="space-y-2"><label className={labelCls}>Description</label>
+          <input value={description} onChange={e => setDescription(e.target.value)} className={inputCls} /></div>
+        {isInventory && (
+          <div className="space-y-3">
+            <p className="text-xs text-slate-500">
+              Saving reverses the old stock and applies these lines, recalculating
+              weighted-average cost. If the old stock has already been sold or a bottle
+              opened, the edit is blocked and the product is named — nothing changes.
+              Items are chosen from existing Products only; e-liquid units = sealed bottles.
+            </p>
+            {!itemsLoaded && <p className="text-sm text-slate-500">Loading items...</p>}
+            {items.map((item, idx) => (
+              <div key={idx} className="grid grid-cols-12 gap-2 items-end">
+                <div className="col-span-5 space-y-1"><label className={labelCls}>Product</label>
+                  <select required value={item.productId} className={inputCls}
+                    onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, productId: e.target.value } : x))}>
+                    <option value="">Select product</option>
+                    {products.map(prod => <option key={prod.id} value={prod.id}>{prod.name}</option>)}
+                  </select></div>
+                <div className="col-span-2 space-y-1"><label className={labelCls}>Units</label>
+                  <input required type="number" min={0} step="any" value={item.units} className={inputCls}
+                    onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, units: Number(e.target.value) } : x))} /></div>
+                <div className="col-span-2 space-y-1"><label className={labelCls}>Unit Price</label>
+                  <input required type="number" min={0} step="any" value={item.unitPrice} className={inputCls}
+                    onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, unitPrice: Number(e.target.value) } : x))} /></div>
+                <div className="col-span-2 text-sm font-bold text-slate-900 pb-3">{formatCurrency((item.units || 0) * (item.unitPrice || 0))}</div>
+                <button type="button" aria-label="Remove item" className="col-span-1 pb-3 text-slate-400 hover:text-red-600"
+                  onClick={() => setItems(items.filter((_, i) => i !== idx))}><Trash2 size={18} /></button>
+              </div>
+            ))}
+            <button type="button" onClick={() => setItems([...items, { productId: '', units: 1, unitPrice: 0 }])}
+              className="text-sm font-bold text-violet-600">+ Add item</button>
+            <div className="flex justify-between font-bold text-slate-900 border-t border-slate-100 pt-3">
+              <span>Total</span><span>{formatCurrency(itemsTotal)}</span>
+            </div>
+          </div>
+        )}
+        {paid > 0 && (
+          <p className="text-xs text-slate-500">
+            Already paid: {formatCurrency(paid)}. The amount cannot go below this —
+            reverse the payment first. New balance will be{' '}
+            {formatCurrency(Math.max(0, newTotal - paid))}.
+          </p>
+        )}
+        {belowPaid && (
+          <p className="text-xs font-semibold text-rose-600">
+            Amount is below the {formatCurrency(paid)} already paid. Reverse the payment first.
+          </p>
+        )}
+        {bill.recurringTemplateId && (
+          <p className="text-xs text-slate-500">
+            This bill came from a recurring template. Editing it changes this bill only —
+            the template and future bills are unchanged, and this period is not recreated.
+          </p>
+        )}
+        <button disabled={saving || belowPaid || !itemsLoaded} className="w-full py-4 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl uppercase tracking-widest text-xs disabled:opacity-50">
+          {saving ? 'Saving...' : 'Save Bill'}
+        </button>
+      </form>
+    </Modal>
+  );
+};
+
+
 const PayBillModal: React.FC<{
   shopId: string; bill: BillRow; accounts: FinanceAccountRow[]; vendorName: string;
   onClose: () => void; reload: () => Promise<void>;
@@ -592,43 +785,61 @@ const PayBillModal: React.FC<{
 
 const RecurringBillModal: React.FC<{
   shopId: string; vendors: VendorRow[]; categories: string[];
+  recurring?: RecurringBillRow;
   onClose: () => void; reload: () => Promise<void>;
-}> = ({ shopId, vendors, categories, onClose, reload }) => {
+}> = ({ shopId, vendors, categories, recurring, onClose, reload }) => {
+  const isEditing = !!recurring;
   const [form, setForm] = useState({
-    vendorId: vendors[0]?.id ?? '', category: 'Miscellaneous', description: '',
-    amount: '', frequency: 'monthly' as 'monthly' | 'weekly',
-    nextDueDate: karachiToday(),
+    vendorId: recurring?.vendorId ?? vendors[0]?.id ?? '',
+    category: recurring?.category ?? 'Miscellaneous',
+    description: recurring?.description ?? '',
+    amount: recurring ? String(recurring.amount) : '',
+    frequency: (recurring?.frequency ?? 'monthly') as 'monthly' | 'weekly',
+    nextDueDate: recurring?.nextDueDate ?? karachiToday(),
   });
+  const vendorOptions = vendors.filter(v => v.isActive || v.id === recurring?.vendorId);
+  const categoryOptions = categories.includes(form.category)
+    ? categories : [form.category, ...categories];
   const [saving, setSaving] = useState(false);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await createRecurringBill({
+      const payload = {
         shopId, vendorId: form.vendorId, category: form.category,
         description: form.description, amount: Number(form.amount),
         frequency: form.frequency, nextDueDate: form.nextDueDate,
         dueDay: Number(form.nextDueDate.split('-')[2]) || null,
-      });
-      toast.success(form.nextDueDate <= karachiToday()
-        ? 'Recurring bill created — due bill added to Bills to pay'
-        : `Recurring bill created — first bill on ${form.nextDueDate}`);
+      };
+      if (recurring) {
+        await updateRecurringBill({ ...payload, id: recurring.id });
+        toast.success('Recurring bill updated — next bill will use the new values');
+      } else {
+        await createRecurringBill(payload);
+        toast.success(form.nextDueDate <= karachiToday()
+          ? 'Recurring bill created — due bill added to Bills to pay'
+          : `Recurring bill created — first bill on ${form.nextDueDate}`);
+      }
       onClose(); await reload();
-    } catch (err) { toast.error(friendlyError(err, 'Recurring bill could not be created.')); }
+    } catch (err) {
+      toast.error(friendlyError(err, isEditing
+        ? 'Recurring bill could not be updated.'
+        : 'Recurring bill could not be created.'));
+    }
     finally { setSaving(false); }
   };
   return (
-    <Modal title="Recurring Bill" onClose={onClose}>
+    <Modal title={isEditing ? 'Edit Recurring Bill' : 'Recurring Bill'} onClose={onClose}>
       <form onSubmit={submit} className="p-6 space-y-4">
         <div className="space-y-2"><label className={labelCls}>Vendor *</label>
           <select required value={form.vendorId} onChange={e => setForm({ ...form, vendorId: e.target.value })} className={inputCls}>
             <option value="">Select vendor</option>
-            {vendors.filter(v => v.isActive).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+            {vendorOptions.map(v => <option key={v.id} value={v.id}>{v.name}{v.isActive ? '' : ' (inactive)'}</option>)}
           </select></div>
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-2"><label className={labelCls}>Category</label>
             <select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })} className={inputCls}>
-              {categories.map(c => <option key={c} value={c}>{c}</option>)}
+              {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
             </select></div>
           <div className="space-y-2"><label className={labelCls}>Frequency</label>
             <select value={form.frequency} onChange={e => setForm({ ...form, frequency: e.target.value as 'monthly' | 'weekly' })} className={inputCls}>
@@ -641,7 +852,7 @@ const RecurringBillModal: React.FC<{
           <div className="space-y-2"><label className={labelCls}>Amount (Rs)</label>
             <input required type="number" min={1} step={1} value={form.amount}
               onChange={e => setForm({ ...form, amount: e.target.value })} className={inputCls} /></div>
-          <div className="space-y-2"><label className={labelCls}>First Due Date</label>
+          <div className="space-y-2"><label className={labelCls}>{isEditing ? 'Next Due Date' : 'First Due Date'}</label>
             <input required type="date" value={form.nextDueDate}
               onChange={e => setForm({ ...form, nextDueDate: e.target.value })} className={inputCls} /></div>
         </div>
@@ -649,9 +860,10 @@ const RecurringBillModal: React.FC<{
           On each due date this becomes an unpaid bill in Bills for the admin to pay —
           it is not recorded as a paid expense. Unpaid earlier bills stay in the vendor
           ledger, so the payable keeps adding up until paid.
+          {isEditing && ' Editing changes future bills only — bills already created stay as they are. Moving the next due date into the past creates every missed period as an unpaid bill.'}
         </p>
         <button disabled={saving} className="w-full py-4 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl uppercase tracking-widest text-xs disabled:opacity-50">
-          {saving ? 'Saving...' : 'Create Recurring Bill'}
+          {saving ? 'Saving...' : isEditing ? 'Save Recurring Bill' : 'Create Recurring Bill'}
         </button>
       </form>
     </Modal>
