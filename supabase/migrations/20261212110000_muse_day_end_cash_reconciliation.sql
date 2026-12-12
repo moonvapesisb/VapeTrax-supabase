@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 11
--- Status: NOT RUN YET in Supabase. Run this file in Supabase before/with the Account Reconciliation UI deploy, then update this line + MUSE_SQL_INDEX.md.
+-- Status: APPLIED LIVE in Supabase 12 Dec 2026 (Account Reconciliation UI deployed same day).
 -- =====================================================================
 -- Account Reconciliation section (user, 12 Dec 2026):
 --   * Day-end Cash Reconciliation: opening cash + today cash sale +

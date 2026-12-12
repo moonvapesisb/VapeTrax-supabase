@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 10
--- Status: NOT RUN YET — stock transfer auto receivable/payable at last purchase price.
+-- Status: APPLIED LIVE in Supabase 12 Dec 2026 — stock transfer auto receivable/payable at last purchase price.
 -- Additive/rerun-safe. Balance Sheet connection: sender Inter-shop Receivable
 -- (Other Current Asset) and receiver Inter-shop Payable (Current Liability),
 -- each with counterpartyShopId, posted in the same transaction as stock.
