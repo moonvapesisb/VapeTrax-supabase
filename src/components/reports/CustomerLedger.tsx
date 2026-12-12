@@ -150,6 +150,9 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
         isActive: p.isActive !== false, notes: p.notes || undefined,
         employeeKey: (p.employeeKey || '').trim().toLowerCase() || undefined,
         overuseMode: p.overuseMode || 'warn_record',
+        overuseChargeMode: p.overuseChargeMode || 'sale_price',
+        customOverMlRate: p.customOverMlRate ?? null,
+        customOverCoilAmount: p.customOverCoilAmount ?? null,
       });
       if (newCode.trim()) {
         const saved = await fetchAllowanceProfiles(shopId);
@@ -398,10 +401,12 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
                   <span className="block text-amber-600 text-xs font-bold">
                     {allowance.costMissingCount} entr{allowance.costMissingCount === 1 ? 'y' : 'ies'} cost missing (expense Rs 0) — fix product cost
                   </span>)}</div>
-              <div className="bg-slate-50 rounded-xl p-4">Payable this month
-                <b className="block text-red-600">{formatCurrency(allowance.totalPayable)}</b>
+              <div className="bg-slate-50 rounded-xl p-4">Total charge this month
+                <b className="block text-red-600">{formatCurrency(allowance.totalCharge)}</b>
                 <span className="text-slate-400 text-xs">
-                  coil {formatCurrency(allowance.coilPayable)} · over-ml {formatCurrency(allowance.mlOverValue)}
+                  over-ml {formatCurrency(allowance.mlOverValue)} at {profile.overuseChargeMode === 'custom' ? `custom ${formatCurrency(profile.customOverMlRate ?? 0)}/ml` : 'sale price'} ·
+                  benefit coil {formatCurrency(allowance.coilBenefitCharge)} ·
+                  over-coil {formatCurrency(allowance.coilOverCharge)} at {profile.overuseChargeMode === 'custom' ? `custom ${formatCurrency(profile.customOverCoilAmount ?? 0)}/coil` : 'selling price'}
                 </span></div>
             </div>
             {combined && combinedShops && (
@@ -411,7 +416,7 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
                   {combined.mlUsed}/{combined.mlAllowance}ml used · {combined.mlRemaining}ml remaining
                   {combined.mlOver > 0 && <b className="text-red-600"> · {combined.mlOver}ml over</b>}
                   {combined.coilLimit > 0 && <> · coil {combined.coilsUsed}/{combined.coilLimit} used · {combined.coilsRemaining} remaining</>}
-                  {' '}· payable {formatCurrency(combined.totalPayable)}
+                  {' '}· total charge {formatCurrency(combined.totalCharge)} (over-ml {formatCurrency(combined.mlOverValue)} at {profile.overuseChargeMode === 'custom' ? 'custom rate' : 'sale price'})
                 </span>
                 {combinedShops.map(sh => {
                   const m = computeAllowanceMonth(profile!, sh.sales, sh.manualUsage, allowanceMonth, categories);
@@ -440,9 +445,12 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
                       </span>)}
                   </span>
                   <span className="text-slate-500">
-                    {e.ml > 0 && <>{e.ml}ml ({e.mlWithin} within)</>}
-                    {e.coils > 0 && <> · {e.coils} coil ({e.coilsWithin} on benefit)</>}
-                    {e.amountPayable > 0 && <> · payable <b className="text-red-600">{formatCurrency(e.amountPayable)}</b></>}
+                    {e.ml > 0 && <>{e.ml}ml ({e.mlWithin} within{e.mlOver > 0 ? `, ${e.mlOver} over × ${formatCurrency(e.chargeRate)}/ml {profile.overuseChargeMode === 'custom' ? 'custom rate' : 'sale price'} = ${formatCurrency(e.overCharge)}` : ''})</>}
+                    {e.coils > 0 && <> · {e.coils} coil ({e.coilsWithin} on benefit{e.coilsOver > 0 ? `, ${e.coilsOver} over × ${formatCurrency(e.chargeRate)} {profile.overuseChargeMode === 'custom' ? 'custom amount' : 'selling price'} = ${formatCurrency(e.overCharge)}` : ''})</>}
+                    {e.benefitCharge > 0 && <> · benefit charge {formatCurrency(e.benefitCharge)}</>}
+                    {e.amountPayable > 0
+                      ? <> · total charge <b className="text-red-600">{formatCurrency(e.amountPayable)}</b></>
+                      : <> · no employee charge</>}
                     {e.allowanceExpenseAmount > 0 && <> · allowance expense (non-cash, at cost) {formatCurrency(e.allowanceExpenseAmount)}</>}
                     {e.costMissing && <> · <b className="text-amber-600">cost missing — expense Rs 0, fix product cost</b></>}
                     {isAdmin && e.manualUsageId && (
@@ -461,8 +469,7 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
               ))}
             <p className="text-[11px] text-slate-400">
               Usage is derived from credit receipts in this shop plus manual entries; it resets every
-              calendar month (Pakistan time) and previous months stay viewable above. Over-allowance
-              remains ordinary credit owed. Correct receipt usage via Sales History edit/delete.
+              calendar month (Pakistan time) and previous months stay viewable above. Over-allowance is charged at {profile.overuseChargeMode === 'custom' ? 'the admin-customized amount/rate' : 'sale price (flavour refill sale price/ml; coil selling price)'} and remains ordinary credit owed. Correct receipt usage via Sales History edit/delete.
             </p>
           </>
         )}
