@@ -14,7 +14,6 @@ import {
   History
 } from 'lucide-react';
 import { useData } from '../contexts/DataContext';
-import { useNavigate } from 'react-router-dom';
 import { formatCurrency, cn } from '../lib/utils';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
 import { supabase } from '../lib/supabase';
@@ -88,7 +87,6 @@ const Customers: React.FC = () => {
   const [creditCustomerId, setCreditCustomerId] = useState<string | undefined>(undefined);
   const [showHistoryModal, setShowHistoryModal] = useState<any | null>(null);
   const [showCodeEntry, setShowCodeEntry] = useState(false);
-  const navigate = useNavigate();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState('');
@@ -223,14 +221,6 @@ const Customers: React.FC = () => {
           </div>
         </div>
         <div className="flex items-center gap-3">
-          {userRole === 'admin' && (
-            <button
-              onClick={() => navigate('/employee-allowance')}
-              className="flex items-center gap-2 px-6 py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl transition-all shadow-lg shadow-violet-600/20 uppercase tracking-wider text-sm"
-            >
-              Employee Allowance Setup
-            </button>
-          )}
           <button
             onClick={() => setShowCodeEntry(true)}
             className="flex items-center gap-2 px-6 py-3 bg-violet-100 hover:bg-violet-200 text-violet-700 font-bold rounded-xl transition-all uppercase tracking-wider text-sm"
@@ -463,7 +453,6 @@ const Customers: React.FC = () => {
       )}
       {showCodeEntry && (
         <EmployeeCodeEntry shopId={shopId} isAdmin={userRole === 'admin'}
-          onOpenSetup={() => { setShowCodeEntry(false); navigate('/employee-allowance'); }}
           onClose={() => setShowCodeEntry(false)} />
       )}
       {showHistoryModal && (
