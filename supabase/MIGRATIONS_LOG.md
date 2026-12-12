@@ -5,8 +5,10 @@ Applied in filename order in the Supabase SQL Editor.
 - `20261011120000_emergency_security_lockdown.sql` — Applied 2026-10-11 (recorded in `20261012100000_lockdown_followup.sql`). Never run `20261011120000_emergency_security_lockdown.sql` again.
 - `20261011140000_stock_never_negative_refill_steps.sql` — Applied 2026-10-11 (recorded in `20261012100000_lockdown_followup.sql`). Never run `20261011140000_stock_never_negative_refill_steps.sql` again.
 - `20261012100000_lockdown_followup.sql` — Applied (date unverified). Never run `20261012100000_lockdown_followup.sql` again (once `20261127100000_cash_and_bank_management.sql` is applied, re-running `20261012100000` would overwrite `process_checkout`/`process_reversal` and drop finance SELECT policies).
-- `20261012200000_shop_links_and_transfers.sql` — Applied (date unverified). Linked shops and stock transfers.
+- `20261012200000_shop_links_and_transfers.sql` — Applied (date unverified). Linked shops and stock transfers. Never run `20261012200000_shop_links_and_transfers.sql` again once Muse SQL 10 is applied (it would restore stock-only preview/transfer functions).
 - `20261127100000_cash_and_bank_management.sql` — Applied 2026-11-27. Cash & Bank Account Management ledger, RLS, and RPCs.
+- `20261212090000_muse_finance_account_classes.sql` — Muse SQL 9, applied live 2026-12-12. Never run `20261212090000_muse_finance_account_classes.sql` again once Muse SQL 10 is applied (it would remove counterpartyShopId from the linked finance summary).
+- `20261212100000_muse_stock_transfer_receivable_payable.sql` — Muse SQL 10, NOT RUN YET. Stock transfer auto receivable/payable at last purchase price.
 
 ## Known Limitations (Cash & Bank Module)
 
