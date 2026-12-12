@@ -7,7 +7,9 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { formatCurrency, cn } from '../lib/utils';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
-import { fetchBills, fetchRecurringBills, billBalance } from '../lib/bills';
+import { fetchBills, fetchRecurringBills, billBalance, type RecurringBillRow } from '../lib/bills';
+import BreakevenPanel, { type BreakevenDefaults } from '../components/finance/BreakevenPanel';
+import { recurringMonthlyTotal } from '../lib/breakeven';
 import {
   pkDateKey, addDaysKey, forecastSales, buildCashflow, plannedChecks,
   recurringOccurrences, aggregateWeekly,
@@ -16,7 +18,10 @@ import {
 
 // Finance section. Forecasting is the first function; add future Finance
 // functions as new entries in FINANCE_FUNCTIONS with their own panel.
-const FINANCE_FUNCTIONS = [{ id: 'forecasting', name: 'Forecasting' }] as const;
+const FINANCE_FUNCTIONS = [
+  { id: 'forecasting', name: 'Forecasting' },
+  { id: 'breakeven', name: 'Breakeven Analysis' },
+] as const;
 
 const Finance: React.FC = () => {
   const { shopId } = useAuth();
@@ -29,6 +34,9 @@ const Finance: React.FC = () => {
   const [billsByDate, setBillsByDate] = useState<Record<string, number>>({});
   const [recurringByDate, setRecurringByDate] = useState<Record<string, number>>({});
   const [avgDailyExpense, setAvgDailyExpense] = useState(0);
+  const [recurringTemplates, setRecurringTemplates] = useState<RecurringBillRow[]>([]);
+  const [expenses28, setExpenses28] = useState<{ amount: number; category: string; vendorId: string | null }[]>([]);
+  const [transactions28, setTransactions28] = useState(0);
   const [horizon, setHorizon] = useState(14);
   const [method, setMethod] = useState<ForecastMethod>('expected');
   const [scenario, setScenario] = useState<Scenario>('expected');
@@ -61,7 +69,7 @@ const Finance: React.FC = () => {
             .select('totalAmount,totalCOGS,paymentMethod,splitAmounts,saleDate')
             .eq('shopId', shopId).gte('saleDate', since + 'T00:00:00+05:00'),
           (supabase as any).from('expenses')
-            .select('amount,category,expenseDate')
+            .select('amount,category,expenseDate,vendorId')
             .eq('shopId', shopId).gte('expenseDate', addDaysKey(today, -28) + 'T00:00:00+05:00'),
           (supabase as any).from('finance_accounts')
             .select('name,type,balance,isArchived,ownerShopId').eq('ownerShopId', shopId),
@@ -70,6 +78,8 @@ const Finance: React.FC = () => {
         if (salesRes.error) throw salesRes.error;
         // Received only: credit excluded, split cash+online counted, returns excluded.
         const byDay = new Map<string, DaySale>();
+        let tx28 = 0;
+        const since28 = addDaysKey(today, -28);
         for (const s of salesRes.data ?? []) {
           if (s.paymentMethod === 'return' || !s.saleDate) continue;
           const key = pkDateKey(new Date(s.saleDate));
@@ -82,6 +92,7 @@ const Finance: React.FC = () => {
             cash = Number(s.splitAmounts?.cash) || 0;
             online = Number(s.splitAmounts?.online) || 0;
           }
+          if (key >= since28 && cash + online > 0) tx28++;
           const d = byDay.get(key) ?? { date: key, received: 0, cash: 0, online: 0, cogs: 0 };
           d.cash += cash; d.online += online; d.received += cash + online;
           d.cogs += Number(s.totalCOGS) || 0;
@@ -95,6 +106,11 @@ const Finance: React.FC = () => {
             filled.push(byDay.get(k) ?? { date: k, received: 0, cash: 0, online: 0, cogs: 0 });
         }
         setHistory(filled);
+        setTransactions28(tx28);
+        setRecurringTemplates(recurring);
+        setExpenses28((expRes.data ?? []).map((e: any) => ({
+          amount: Number(e.amount) || 0, category: e.category ?? '', vendorId: e.vendorId ?? null,
+        })));
 
         const accounts = (accRes.data ?? []).filter((a: any) =>
           !a.isArchived && !/receivable|payable/i.test(a.name ?? ''));
@@ -153,6 +169,36 @@ const Finance: React.FC = () => {
   const plannedTotal = plannedIn.reduce((a, p) => a + p.amount, 0);
   const weeks = aggregateWeekly(cashflow.rows);
 
+  // Breakeven defaults, last 28 days. Bill payments are not expense rows, so
+  // recurring templates are added separately; operating expenses matching an
+  // active recurring template's vendor + category are excluded to avoid
+  // counting the same recurring cost twice.
+  const breakevenDefaults = useMemo<BreakevenDefaults>(() => {
+    const last28 = history.slice(-28);
+    const received28 = last28.reduce((a, d) => a + d.received, 0);
+    const cogs28 = last28.reduce((a, d) => a + d.cogs, 0);
+    const days28 = Math.max(1, Math.min(28, history.length));
+    const recurringKeys = new Set(recurringTemplates.filter((t) => t.isActive)
+      .map((t) => `${t.vendorId}|${(t.category ?? '').toLowerCase()}`));
+    const opsAll = expenses28.filter((e) => !/purchase/i.test(e.category));
+    const opsExcl = opsAll.filter((e) =>
+      !(e.vendorId && recurringKeys.has(`${e.vendorId}|${e.category.toLowerCase()}`)));
+    const monthly = (xs: typeof opsAll) =>
+      Math.round(xs.reduce((a, e) => a + e.amount, 0) / 28 * 30);
+    const forecast30 = forecastSales({ history, startDate: start, horizon: 30 })
+      .reduce((a, f) => a + f.sale, 0);
+    return {
+      recurringMonthly: recurringMonthlyTotal(recurringTemplates),
+      operatingMonthly: monthly(opsExcl),
+      operatingMonthlyAll: monthly(opsAll),
+      variablePct: received28 > 0 ? (cogs28 / received28) * 100 : 0,
+      runRateDaily: received28 / days28,
+      avgTicket: transactions28 > 0 ? received28 / transactions28 : 0,
+      transactions28,
+      forecast30Sale: forecast30,
+    };
+  }, [history, expenses28, recurringTemplates, transactions28, start]);
+
   if (loading) return <LoadingSpinner />;
 
   const card = (label: string, value: number, sub?: string, danger = false) => (
@@ -176,7 +222,7 @@ const Finance: React.FC = () => {
         </div>
       </header>
 
-      <div className="flex bg-slate-50 border border-slate-100 rounded-xl p-1 max-w-md">
+      <div className="flex bg-slate-50 border border-slate-100 rounded-xl p-1 max-w-xl">
         {FINANCE_FUNCTIONS.map((f) => (
           <button key={f.id} onClick={() => setFn(f.id)}
             className={cn('flex-1 px-4 py-2 text-[10px] font-bold uppercase tracking-widest rounded-lg',
@@ -196,6 +242,9 @@ const Finance: React.FC = () => {
         </div>
       )}
 
+      {fn === 'breakeven' ? (
+        <BreakevenPanel defaults={breakevenDefaults} />
+      ) : (<>
       <div className="flex flex-wrap gap-3 items-center">
         <select aria-label="Horizon" className={selectCls} value={horizon} onChange={(e) => setHorizon(Number(e.target.value))}>
           {[7, 14, 30].map((h) => <option key={h} value={h}>Next {h} days</option>)}
@@ -339,6 +388,7 @@ const Finance: React.FC = () => {
           double-counting bills already generated. Average expense excludes inventory purchases.
         </p>
       </div>
+      </>)}
     </div>
   );
 };
