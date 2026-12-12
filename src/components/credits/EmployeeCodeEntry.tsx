@@ -1,0 +1,221 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { KeyRound, X } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { formatCurrency, cn } from '../../lib/utils';
+import { friendlyError } from '../../lib/errors';
+import {
+  computeAllowanceMonth, allowanceCartWarning, pktMonthKey,
+  type AllowanceMonth, type AllowanceProfile,
+} from '../../lib/customerLedger';
+import {
+  verifyEmployeeCode, recordUsageByCode, fetchCombinedAllowance,
+  fetchProductCategories, fetchAllowanceProducts, type AllowanceProduct,
+} from '../../lib/allowances';
+
+const inputCls = 'bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 w-full';
+const labelCls = 'text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-1';
+
+interface Identified {
+  profile: AllowanceProfile;
+  combined: AllowanceMonth;
+  shopNames: string[];
+}
+
+/**
+ * Employee code entry: Sabtain/Talha enter their own code at whichever
+ * shop they are in, see combined remaining allowance (both linked
+ * shops), then add ml / coil usage. Code is verified server-side
+ * against a hash; it is never stored or shown in the app.
+ */
+const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose: () => void; onRecorded?: () => void }> =
+({ shopId, onClose, onRecorded }) => {
+  const [code, setCode] = useState('');
+  const [identified, setIdentified] = useState<Identified | null>(null);
+  const [kind, setKind] = useState<'ml' | 'coil'>('ml');
+  const [quantity, setQuantity] = useState<number>(5);
+  const [productId, setProductId] = useState('');
+  const [productSearch, setProductSearch] = useState('');
+  const [products, setProducts] = useState<AllowanceProduct[]>([]);
+  useEffect(() => {
+    if (!shopId) return;
+    fetchAllowanceProducts(shopId).then(setProducts).catch(() => setProducts([]));
+  }, [shopId]);
+  const visibleProducts = useMemo(() => products.filter(pr =>
+    (kind === 'ml' ? pr.category === 'e-liquid' : ['coil','coils'].includes(pr.category || '')) &&
+    pr.name.toLowerCase().includes(productSearch.toLowerCase())), [products, kind, productSearch]);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+
+  const loadCombined = async (profile: AllowanceProfile): Promise<Identified> => {
+    const monthKey = pktMonthKey(new Date());
+    let combined: AllowanceMonth;
+    let shopNames: string[] = [];
+    try {
+      const shops = profile.employeeKey
+        ? await fetchCombinedAllowance(shopId!, profile.employeeKey, monthKey)
+        : [];
+      if (shops.length) {
+        shopNames = shops.map(s => s.shopName || (s.isThisShop ? 'This shop' : 'Other shop'));
+        const cats = await fetchProductCategories(shopId!).catch(() => new Map());
+        combined = computeAllowanceMonth(
+          profile,
+          shops.flatMap(s => s.sales),
+          shops.flatMap(s => s.manualUsage),
+          monthKey, cats);
+      } else {
+        combined = computeAllowanceMonth(profile, [], [], monthKey);
+      }
+    } catch {
+      combined = computeAllowanceMonth(profile, [], [], monthKey);
+    }
+    return { profile, combined, shopNames };
+  };
+
+  const verify = async () => {
+    if (!shopId || busy || code.trim().length < 4) return;
+    setBusy(true); setResult(null);
+    try {
+      const res: any = await verifyEmployeeCode(shopId, code.trim());
+      if (res?.status !== 'ok') {
+        toast.error('Invalid employee code for this shop.');
+        return;
+      }
+      const profile: AllowanceProfile = {
+        id: res.allowanceId, shopId, customerId: res.customerId,
+        employeeName: res.employeeName, employeeKey: res.employeeKey || '',
+        monthlyMlAllowance: Number(res.monthlyMlAllowance),
+        coilBenefitType: res.coilBenefitType,
+        coilMonthlyLimit: Number(res.coilMonthlyLimit),
+        coilPrice: Number(res.coilPrice), isActive: true, notes: null,
+      };
+      setIdentified(await loadCombined(profile));
+    } catch (e: any) {
+      toast.error(friendlyError(e, 'Code could not be checked. Has the allowance migration been applied?'));
+    } finally { setBusy(false); }
+  };
+
+  const warning = identified
+    ? allowanceCartWarning(identified.combined, kind === 'ml' ? quantity : 0, kind === 'coil' ? quantity : 0)
+    : null;
+
+  const record = async () => {
+    if (!shopId || !identified || busy || !(quantity > 0)) return;
+    setBusy(true);
+    try {
+      const res: any = await recordUsageByCode({
+        shopId, code: code.trim(), kind, quantity, productId,
+      });
+      if (res?.status !== 'applied') {
+        toast.error('Invalid employee code for this shop.');
+        setIdentified(null);
+        return;
+      }
+      const after = await loadCombined(identified.profile);
+      setIdentified(after);
+      const m = after.combined;
+      setResult(
+        `Recorded ${quantity}${kind === 'ml' ? 'ml' : ' coil'} for ${res.employeeName}` +
+        (Number(res.amountPayable) > 0 ? ` · payable ${formatCurrency(Number(res.amountPayable))}` : '') +
+        (Number(res.allowanceExpenseAmount) > 0 ? ` · allowance expense ${formatCurrency(Number(res.allowanceExpenseAmount))} (non-cash)` : '') +
+        (res.costMissing ? ' · COST MISSING: expense Rs 0, admin fix product cost' : '') +
+        ` · Remaining this month: ${m.mlRemaining}ml` +
+        (m.coilLimit > 0 ? `, ${m.coilsRemaining} coil` : '') +
+        (m.mlOver > 0 ? ` · ${m.mlOver}ml OVER allowance (stays as credit owed)` : '') +
+        (m.coilsOver > 0 ? ` · ${m.coilsOver} coil over benefit` : ''));
+      toast.success('Allowance usage recorded');
+      onRecorded?.();
+    } catch (e: any) {
+      toast.error(friendlyError(e));
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden">
+        <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-violet-600 flex items-center justify-center text-white">
+              <KeyRound size={22} />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">Employee Allowance</h2>
+              <p className="text-slate-500 text-xs">Enter your code to add your ml / coil — stock only, no sale is created</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="p-2 hover:bg-slate-200 rounded-xl text-slate-400"><X size={20} /></button>
+        </div>
+        <div className="p-6 space-y-4">
+          {!identified ? (
+            <>
+              <div>
+                <label className={labelCls}>Employee code</label>
+                <input type="password" inputMode="numeric" autoFocus value={code}
+                  onChange={e => setCode(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && verify()}
+                  placeholder="Your code" className={cn(inputCls, 'text-center tracking-[0.3em] text-lg')} />
+              </div>
+              <button disabled={busy || code.trim().length < 4} onClick={verify}
+                className="w-full py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl disabled:opacity-40">
+                {busy ? 'Checking…' : 'Verify code'}
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="bg-violet-50 border border-violet-200 rounded-2xl p-4 text-sm">
+                <b className="text-slate-900">{identified.profile.employeeName}</b>
+                <span className="block text-slate-600 mt-1">
+                  This month combined{identified.shopNames.length > 1 ? ` (${identified.shopNames.join(' + ')})` : ''}:{' '}
+                  {identified.combined.mlUsed}/{identified.combined.mlAllowance}ml used ·{' '}
+                  <b>{identified.combined.mlRemaining}ml remaining</b>
+                  {identified.combined.coilLimit > 0 && (
+                    <> · coil {identified.combined.coilsUsed}/{identified.combined.coilLimit} used ·{' '}
+                    <b>{identified.combined.coilsRemaining} remaining</b></>)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div><label className={labelCls}>Add</label>
+                  <select className={inputCls} value={kind} onChange={e => setKind(e.target.value as any)}>
+                    <option value="ml">ml refill</option>
+                    <option value="coil">Coil</option>
+                  </select></div>
+                <div><label className={labelCls}>{kind === 'ml' ? 'ml quantity' : 'Coils'}</label>
+                  <input type="number" min={0} step={kind === 'ml' ? 0.5 : 1} className={inputCls}
+                    value={quantity} onChange={e => setQuantity(Number(e.target.value))} /></div>
+              </div>
+              <div><label className={labelCls}>{kind === 'ml' ? 'Flavour (stock deducted, no sale)' : 'Coil (stock deducted, no sale)'}</label>
+                <input className={inputCls} value={productSearch}
+                  onChange={e => setProductSearch(e.target.value)} placeholder="Search…" />
+                <select className={cn(inputCls, 'mt-2')} value={productId}
+                  onChange={e => setProductId(e.target.value)}>
+                  <option value="">Select {kind === 'ml' ? 'flavour' : 'coil'}…</option>
+                  {visibleProducts.map(pr => (
+                    <option key={pr.id} value={pr.id}>
+                      {pr.name} · stock {pr.stockQuantity ?? 0}{kind === 'ml' ? 'ml' : ' pc'}
+                    </option>
+                  ))}
+                </select></div>
+              {warning && (
+                <p className="bg-amber-50 border border-amber-200 text-amber-700 rounded-xl px-3 py-2 text-xs font-semibold">
+                  Warning: {warning}
+                </p>
+              )}
+              {result && (
+                <p className="bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-xl px-3 py-2 text-xs font-semibold">
+                  {result}
+                </p>
+              )}
+              <button disabled={busy || !(quantity > 0) || !productId} onClick={record}
+                className="w-full py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl disabled:opacity-40">
+                {busy ? 'Recording…' : `Add ${quantity}${kind === 'ml' ? 'ml' : ' coil'}`}
+              </button>
+              <button onClick={() => { setIdentified(null); setCode(''); setResult(null); }}
+                className="w-full text-xs font-bold text-slate-500">Use a different code</button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default EmployeeCodeEntry;
