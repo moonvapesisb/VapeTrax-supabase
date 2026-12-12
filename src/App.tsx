@@ -25,6 +25,7 @@ import Transfers from './pages/Transfers';
 // Sheru disabled 10 Dec 2026 — uncomment to re-enable
 // import GlobalAgentWidget from './components/ai/GlobalAgentWidget';
 import ManageCash from './pages/ManageCash';
+import Finance from './pages/Finance';
 
 const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return (
@@ -125,6 +126,12 @@ function App() {
             <Route path="/cash" element={
               <ProtectedRoute requiredRole="admin">
                 <Layout><ManageCash /></Layout>
+              </ProtectedRoute>
+            } />
+
+            <Route path="/finance" element={
+              <ProtectedRoute requiredRole="admin">
+                <Layout><Finance /></Layout>
               </ProtectedRoute>
             } />
 
