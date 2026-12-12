@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 9
--- Status: NOT RUN YET — finance account classification and sharing scope.
+-- Status: Applied live 12 Dec 2026 — finance account classification and sharing scope.
 -- Additive/rerun-safe. Cash+Online totals exclude Other Current Assets and
 -- Current Liabilities. Liability balances are stored negative (amount owed).
 
