@@ -241,3 +241,27 @@ test('ledger export lines carry debit, credit, running and bill fields', () => {
   assert.equal(lines[0].Balance, 30000);
   assert.equal(lines[0].DueDate, '2026-12-20');
 });
+
+test('cash excess and exchange fee gain are other income; shortage expense not double-counted', () => {
+  const r = computeProfitLoss(
+    [{ id: 's1', paymentMethod: 'cash', totalAmount: 10000, totalCOGS: 6000, saleDate: '2026-12-12T10:00:00+05:00' }],
+    [
+      { id: 'short', category: 'Cash Shortage', description: 'Cash Shortage — day-end', amount: 50, expenseDate: '2026-12-12' },
+      { id: 'fee-short', category: 'Cash Exchange Fee', description: 'fee shortfall', amount: 20, expenseDate: '2026-12-12' },
+    ],
+    [], new Set(), [], { startDate: '2026-12-01', endDate: '2026-12-31' },
+    {
+      otherIncome: [
+        { id: 'recon-1', date: '2026-12-11', amount: 80, category: 'Cash Excess', description: 'Cash Excess — day-end reconciliation 2026-12-11' },
+        { id: 'ex-1', date: '2026-12-12', amount: 30, category: 'Cash Exchange Fee', description: 'Customer cash exchange fee' },
+      ],
+    },
+  );
+  assert.equal(r.otherIncome, 110);
+  assert.equal(r.operatingExpenses, 70);
+  assert.equal(r.netProfit, 10000 - 6000 - 70 + 110);
+  assert.equal(r.ledgers[PROFIT_LOSS_LEDGER_KEYS.otherIncome].total, 110);
+  assert.equal(r.ledgers[PROFIT_LOSS_LEDGER_KEYS.netProfit].total, r.netProfit);
+  const lines = profitLossStatementLines(r, 'Dec 2026');
+  assert.ok(lines.some(l => l.Section === 'Other income' && l.Amount === 110));
+});
