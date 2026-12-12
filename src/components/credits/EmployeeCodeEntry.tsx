@@ -7,7 +7,7 @@ import {
   computeAllowanceMonth, allowanceCartWarning, pktMonthKey,
   type AllowanceMonth, type AllowanceProfile,
 } from '../../lib/customerLedger';
-import { shouldAutoLock } from '../../lib/allowanceForm';
+import { shouldAutoLock, previewCoilAllowance } from '../../lib/allowanceForm';
 import {
   verifyEmployeeCode, recordUsageByCode, fetchCombinedAllowance, fetchAllowanceProfiles,
   fetchProductCategories, fetchAllowanceProducts, type AllowanceProduct,
@@ -122,6 +122,16 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
 
   const warning = identified
     ? allowanceCartWarning(identified.combined, kind === 'ml' ? quantity : 0, kind === 'coil' ? quantity : 0)
+    : null;
+  const selectedProduct = products.find(pr => pr.id === productId) || null;
+  const coilPreview = identified && kind === 'coil' && selectedProduct
+    ? previewCoilAllowance({
+        quantity,
+        coilsRemaining: identified.combined.coilsRemaining,
+        employeePaysPerBenefitCoil: identified.profile.coilPrice,
+        weightedAverageCost: selectedProduct.costPrice,
+        sellingPrice: selectedProduct.sellingPrice,
+      })
     : null;
 
   const record = async () => {
@@ -240,9 +250,27 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
                   {visibleProducts.map(pr => (
                     <option key={pr.id} value={pr.id}>
                       {pr.name} · stock {pr.stockQuantity ?? 0}{kind === 'ml' ? 'ml' : ' pc'}
+                      {kind === 'coil' ? ` · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}` : ''}
                     </option>
                   ))}
                 </select></div>
+              {coilPreview && selectedProduct && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-600 space-y-1">
+                  <p><b className="text-slate-900">{selectedProduct.name}</b> weighted-average cost:{' '}
+                    <b>{formatCurrency(coilPreview.weightedAverageCost)}</b> per coil</p>
+                  <p>Employee payable: <b>{formatCurrency(coilPreview.employeePayable)}</b>
+                    {coilPreview.withinBenefit > 0 && (
+                      <> ({coilPreview.withinBenefit} benefit coil × {formatCurrency(identified!.profile.coilPrice)} employee pays)</>
+                    )}
+                    {coilPreview.overBenefit > 0 && (
+                      <> · {coilPreview.overBenefit} over-benefit coil at selling price</>
+                    )}</p>
+                  <p>Non-cash Employee Allowance expense: <b>{formatCurrency(coilPreview.allowanceExpense)}</b>
+                    {coilPreview.costMissing
+                      ? ' · COST MISSING in Products, admin must fix weighted-average cost'
+                      : ' (weighted-average cost minus employee pays)'}</p>
+                </div>
+              )}
               {warning && (
                 <p className="bg-amber-50 border border-amber-200 text-amber-700 rounded-xl px-3 py-2 text-xs font-semibold">
                   Warning: {warning}

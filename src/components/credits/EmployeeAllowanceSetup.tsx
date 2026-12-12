@@ -453,10 +453,14 @@ const EmployeeAllowanceSetup: React.FC<Props> = ({ shopId, customers, isAdmin, o
               <input type="number" min={0} step={1} disabled={form.coilBenefitType === 'none'}
                 className={cn(inputCls, 'disabled:opacity-40')} value={form.coilMonthlyLimit ?? 1}
                 onChange={e => setForm({ ...form, coilMonthlyLimit: Number(e.target.value) })} /></div>
-            <div><label className={labelCls}>Coil price (Rs)</label>
+            <div><label className={labelCls}>Employee pays for coil (Rs)</label>
               <input type="number" min={0} disabled={form.coilBenefitType !== 'discounted'}
                 className={cn(inputCls, 'disabled:opacity-40')} value={form.coilPrice ?? 0}
-                onChange={e => setForm({ ...form, coilPrice: Number(e.target.value) })} /></div>
+                onChange={e => setForm({ ...form, coilPrice: Number(e.target.value) })} />
+              <p className="text-[10px] text-slate-400 mt-1">
+                This is not coil cost. Free coil = Rs 0 payable. Allowance expense automatically uses the
+                selected coil product&apos;s weighted-average cost from Products when the coil is taken.
+              </p></div>
             <div><label className={labelCls}>Over-allowance</label>
               <select className={inputCls} value={form.overuseMode || 'warn_record'}
                 onChange={e => setForm({ ...form, overuseMode: e.target.value as any })}>
