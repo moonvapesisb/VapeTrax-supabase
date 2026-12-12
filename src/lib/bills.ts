@@ -14,13 +14,15 @@ export interface BillRow {
   kind: 'expense' | 'inventory'; category: string; description: string;
   amount: number; amountPaid: number; billDate: string; dueDate: string | null;
   status: 'unpaid' | 'partly_paid' | 'paid' | 'void';
-  recurringTemplateId: string | null; actorName: string | null;
+  recurringTemplateId: string | null; recurringPeriod: string | null;
+  actorName: string | null;
   actorRole: string | null; createdAt: string;
 }
 export interface BillPaymentRow {
   id: string; shopId: string; billId: string; vendorId: string;
   amount: number; paidFromAccountId: string | null;
   paymentDate: string; actorName: string | null; createdAt: string;
+  reversedAt: string | null;
 }
 export interface RecurringBillRow {
   id: string; shopId: string; vendorId: string; category: string;
@@ -142,7 +144,62 @@ export const createRecurringBill = (p: {
 });
 
 export const generateDueBills = (shopId: string) =>
-  rpc('generate_due_bills', { p_shop_id: shopId });
+  rpc<{ status: string; created: number }>('generate_due_bills', { p_shop_id: shopId });
+
+/**
+ * Delete an unpaid bill. ADMIN ONLY (database rejects cashiers).
+ * Paid/partly-paid bills are blocked — reverse the payment first.
+ * Inventory bill stock is reversed, or delete blocks naming the
+ * product whose stock was already sold/opened.
+ */
+export const deleteBill = (p: { shopId: string; billId: string }) =>
+  rpc('delete_bill', { p_bill_id: p.billId, p_shop_id: p.shopId });
+
+/** Delete a recurring template. ADMIN ONLY. Generated bills stay. */
+export const deleteRecurringBill = (p: { shopId: string; id: string }) =>
+  rpc('delete_recurring_bill', { p_id: p.id, p_shop_id: p.shopId });
+
+/** Pause/resume a recurring template. ADMIN ONLY. Resuming catches
+ * up every missed period as unpaid bills on next generation. */
+export const setRecurringBillActive = (p: { shopId: string; id: string; isActive: boolean }) =>
+  rpc('set_recurring_bill_active', {
+    p_id: p.id, p_shop_id: p.shopId, p_is_active: p.isActive,
+  });
+
+/** Delete a vendor. ADMIN ONLY, only when no records reference it;
+ * otherwise the database blocks with counts — deactivate instead. */
+export const deleteVendor = (p: { shopId: string; id: string }) =>
+  rpc('delete_vendor', { p_id: p.id, p_shop_id: p.shopId });
+
+/**
+ * Reverse a wrong bill payment. ADMIN ONLY. The payment row is kept
+ * and marked reversed, the paid-from account is refunded with a
+ * reversal transaction, and the bill balance/status is recomputed.
+ */
+export const reverseBillPayment = (p: { shopId: string; paymentId: string }) =>
+  rpc('reverse_bill_payment', {
+    p_payment_id: p.paymentId, p_shop_id: p.shopId, p_rev_tx_id: newBillId(),
+  });
+
+/**
+ * Delete an expense directly on the server (online). Used for
+ * inventory purchase expenses: the database reverses stock/bottles
+ * and refunds the account in one transaction, or blocks naming the
+ * product whose stock was already sold. Simple expenses keep the
+ * offline Dexie + sync-queue path (deleteExpenseWithAccount).
+ */
+export const deleteExpenseOnline = (p: { shopId: string; expenseId: string }) =>
+  rpc('delete_expense', {
+    p_expense_id: p.expenseId, p_shop_id: p.shopId, p_rev_tx_id: newBillId(),
+  });
+
+/** Expense ids that are inventory purchases (have expense_items). */
+export async function fetchInventoryExpenseIds(shopId: string): Promise<Set<string>> {
+  const { data, error } = await (supabase as any)
+    .from('expense_items').select('expenseId').eq('shopId', shopId);
+  if (error) throw error;
+  return new Set((data ?? []).map((r: { expenseId: string }) => r.expenseId));
+}
 
 export const billBalance = (b: BillRow): number =>
   Math.max(0, Number(b.amount) - Number(b.amountPaid));
