@@ -48,6 +48,9 @@ import {
   Cell,
   AreaChart,
   Area,
+  ComposedChart,
+  Line,
+  Legend,
   ScatterChart,
   Scatter,
   ZAxis
@@ -60,6 +63,8 @@ import { parseBottleSizeMl } from '../lib/bottles';
 
 // Use aggregations for historical trends
 import { useDashboardAggregations, useDateRangeRows, DateRangeQuery } from '../hooks/useDashboardAggregations';
+import { buildDashboardTrend, computeDashboardFinanceTotals, computeDashboardPeriodMetrics } from '../lib/dashboardTotals';
+import { fetchBills, billBalance, fetchInventoryExpenseIds } from '../lib/bills';
 
 // Every row of the selected range is read page by page (the shop has more than 1000 sales).
 // saleDate is set on every sale; saleDateClient is Firestore JSON on old rows.
@@ -87,7 +92,7 @@ const Dashboard: React.FC = () => {
   const { isAdmin } = useShopPermissions();
 
   // Products from global memory cache (0 reads)
-  const { products, productsLoading } = useData();
+  const { products, productsLoading, customers } = useData();
 
   const financeAccountsRaw = useLiveQuery(() => db.financeAccounts.toArray(), []);
   const financeTransactionsRaw = useLiveQuery(() => db.financeTransactions.toArray(), []);
@@ -173,6 +178,25 @@ const Dashboard: React.FC = () => {
   const { rows: periodExpense, loading: tExpensesLoading, error: tExpensesError, refetch: refetchTExpenses } = useDateRangeRows<any>(shopId, PERIOD_EXPENSES, targetStartDate, targetEndDate);
   const { rows: periodCredits, loading: tCreditsLoading, error: tCreditsError, refetch: refetchTCredits } = useDateRangeRows<any>(shopId, PERIOD_RECOVERED_CREDIT, targetStartDate, targetEndDate);
 
+  const [periodBills, setPeriodBills] = React.useState<any[]>([]);
+  const [inventoryExpenseIds, setInventoryExpenseIds] = React.useState<Set<string>>(new Set());
+  const [vendorPayable, setVendorPayable] = React.useState<number | null>(null);
+  const [vendorPayableError, setVendorPayableError] = React.useState('');
+  React.useEffect(() => {
+    if (!shopId) { setVendorPayable(null); setPeriodBills([]); return; }
+    let cancelled = false;
+    Promise.all([fetchBills(shopId), fetchInventoryExpenseIds(shopId)])
+      .then(([bills, ids]) => {
+        if (cancelled) return;
+        setPeriodBills(bills);
+        setInventoryExpenseIds(ids);
+        setVendorPayable(isAdmin ? bills.filter(b => b.status !== 'paid' && b.status !== 'void').reduce((sum, b) => sum + billBalance(b), 0) : null);
+        setVendorPayableError('');
+      })
+      .catch(err => { if (!cancelled) setVendorPayableError(err?.message || 'Vendor bills could not be loaded'); });
+    return () => { cancelled = true; };
+  }, [isAdmin, shopId]);
+
   const salesLoading = aggsLoading || tSalesLoading;
   const expensesLoading = tExpensesLoading;
   const creditsLoading = tCreditsLoading;
@@ -214,8 +238,9 @@ const Dashboard: React.FC = () => {
     return <LoadingSpinner />;
   }
 
-  const isCustomDate = startDateStr || endDateStr;
-  const cardPrefix = isCustomDate ? "SELECTED" : "TODAY'S";
+  const cardPrefix = activePeriod === 'daily' ? "TODAY'S"
+    : activePeriod === 'weekly' ? "THIS WEEK'S"
+    : activePeriod === 'monthly' ? "THIS MONTH'S" : 'SELECTED';
 
   // Helper to safely extract split amounts
   const getSplit = (s: any) => {
@@ -226,31 +251,35 @@ const Dashboard: React.FC = () => {
     return s.splitAmounts;
   };
 
-  // Sales filtering by business day
-  const periodRevenue = periodSales.reduce((acc, s) => acc + (Number(s.totalAmount) || 0), 0);
-  
-  let periodProfit = periodSales.reduce((acc, s) => acc + (Number(s.totalProfit) || 0), 0);
-  if (periodProfit === 0 && periodRevenue > 0) {
-    // Fallback for older sales that might not have totalProfit saved
-    periodProfit = periodRevenue - getSalesCogs(periodSales, products);
-  }
-
-  const periodCash = periodSales.filter(s => s.paymentMethod === 'cash').reduce((acc, s) => acc + (Number(s.totalAmount) || 0), 0) + 
-                     periodSales.filter(s => s.paymentMethod === 'split').reduce((acc, s) => acc + (Number(getSplit(s).cash) || 0), 0);
-  const periodOnline = periodSales.filter(s => s.paymentMethod === 'online').reduce((acc, s) => acc + (Number(s.totalAmount) || 0), 0) + 
-                       periodSales.filter(s => s.paymentMethod === 'split').reduce((acc, s) => acc + (Number(getSplit(s).online) || 0), 0);
-                       
-  const periodCredit = periodSales.filter(s => s.paymentMethod === 'credit').reduce((acc, s) => acc + (Number(s.totalAmount) || 0), 0) + 
-                       periodSales.filter(s => s.paymentMethod === 'split').reduce((acc, s) => acc + (Number(getSplit(s).credit) || 0), 0);
-  
+  const trend = buildDashboardTrend(periodSales, activePeriod, targetStartDate, targetEndDate);
+  const metrics = computeDashboardPeriodMetrics({
+    sales: periodSales, expenses: periodExpense, bills: periodBills,
+    inventoryExpenseIds, products, startDate: targetStartDate, endDate: targetEndDate,
+  });
+  const periodRevenue = metrics.totalSale;
+  const periodProfit = metrics.grossProfit;
+  const periodCash = metrics.cashSale;
+  const periodOnline = metrics.onlineSale;
+  const periodCredit = metrics.creditSale;
   const periodRecoveredCredit = periodCredits
     .filter(c => c.creditType === 'customer' && c.transactionType === 'taken')
     .reduce((acc, c) => acc + (Number(c.amount) || 0), 0);
-
-  const periodExpenseTotal = periodExpense.reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
-
-  // Sales Trend Data (Last 30 business days) is now provided by useDashboardAggregations
-  const salesTrendData = trendData;
+  const periodExpenseTotal = metrics.totalExpense;
+  const financeTotals = computeDashboardFinanceTotals(
+    financeAccountsRaw || [], linkedSummariesRaw || [], shopId || '',
+  );
+  const customerReceivable = (customers || []).reduce(
+    (sum: number, c: any) => sum + Math.max(0, Number(c.creditBalance) || 0), 0,
+  );
+  const receivableTotal = financeTotals.receivableAccountsTotal + customerReceivable;
+  const payableTotal = financeTotals.payableAccountsTotal + (vendorPayable || 0);
+  const trendTitle = activePeriod === 'daily'
+    ? 'Sales & Customer Trend — Today by Hour (PKT)'
+    : activePeriod === 'weekly'
+      ? 'Sales & Customer Trend — This Week by Day'
+      : activePeriod === 'monthly'
+        ? 'Sales & Customer Trend — This Month by Day'
+        : 'Sales & Customer Trend — Selected Dates by Day';
 
   return (
     <div className="space-y-8 animate-in fade-in duration-500 pb-12">
@@ -362,7 +391,7 @@ const Dashboard: React.FC = () => {
         <div className="flex items-center gap-2 px-2">
           <Landmark className="text-violet-600" size={22} />
           <h2 className="text-xl font-bold text-slate-900">
-            {isAdmin ? 'Live Cash + Online Balances' : 'Shop Cash Register'}
+            {isAdmin ? 'Cash, Online, Receivable & Payable Totals' : 'Shop Cash Register'}
           </h2>
           {isAdmin && (
             <Link
@@ -374,6 +403,25 @@ const Dashboard: React.FC = () => {
             </Link>
           )}
         </div>
+
+        {isAdmin && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            {[
+              { title: 'Cash Total', value: financeTotals.cashTotal, detail: `This shop ${formatCurrency(financeTotals.ownCash)} · Other shop ${formatCurrency(financeTotals.otherCash)}`, cls: 'border-l-emerald-500' },
+              { title: 'Online Total', value: financeTotals.onlineTotal, detail: `This shop ${formatCurrency(financeTotals.ownOnline)} · Other shop ${formatCurrency(financeTotals.otherOnline)}`, cls: 'border-l-cyan-500' },
+              { title: 'Cash + Online Total', value: financeTotals.cashOnlineTotal, detail: `This shop ${formatCurrency(financeTotals.ownCashOnline)} · Other shop ${formatCurrency(financeTotals.otherCashOnline)}`, cls: 'border-l-violet-600' },
+              { title: 'Receivable Total', value: receivableTotal, detail: `Inter-shop/other assets ${formatCurrency(financeTotals.receivableAccountsTotal)} (this ${formatCurrency(financeTotals.ownReceivableAccounts)} · other ${formatCurrency(financeTotals.otherReceivableAccounts)}) + customer credit this shop ${formatCurrency(customerReceivable)}`, cls: 'border-l-amber-500' },
+              { title: 'Payable Total', value: payableTotal, detail: `Inter-shop/current liabilities owed ${formatCurrency(financeTotals.payableAccountsTotal)} (this ${formatCurrency(financeTotals.ownPayableAccounts)} · other ${formatCurrency(financeTotals.otherPayableAccounts)}) + vendor open bills this shop ${vendorPayable == null ? 'loading…' : formatCurrency(vendorPayable)}${vendorPayableError ? ` · bills error: ${vendorPayableError}` : ''}`, cls: 'border-l-rose-500' },
+            ].map(card => (
+              <div key={card.title} className={cn('glass-card p-5 border-l-4', card.cls)}>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{card.title}</p>
+                <p className="text-2xl font-black text-slate-900 mt-1">{formatCurrency(card.value)}</p>
+                <p className="text-[11px] text-slate-500 mt-2">{card.detail}</p>
+              </div>
+            ))}
+          </div>
+        )}
+        {isAdmin && <p className="text-[11px] text-slate-400 px-1">Customer receivable and vendor payable components are this shop only; linked-shop summary does not yet expose the other shop’s customer/vendor subledgers. Inter-shop receivable/payable are both shops.</p>}
 
         <div className={cn("grid grid-cols-1 gap-4", isAdmin ? "md:grid-cols-2 lg:grid-cols-4" : "max-w-sm")}>
           {isAdmin && (
@@ -524,122 +572,86 @@ const Dashboard: React.FC = () => {
           <h2 className="text-xl font-bold text-slate-900">Key Performance Indicators</h2>
           <span className="text-slate-400 text-sm ml-auto">Real-time business metrics at a glance</span>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-6">
-          <MetricCard
-            title={`${cardPrefix} REVENUE`}
-            value={formatCurrency(periodRevenue)}
-            icon={<DollarSign size={24} className="text-white" />}
-            colorClass="metric-card-violet shadow-violet-500/20"
-          />
-          <MetricCard
-            title={`${cardPrefix} GROSS PROFIT`}
-            value={formatCurrency(periodProfit)}
-            icon={<TrendingUp size={24} className="text-white" />}
-            colorClass="metric-card-orange shadow-orange-500/20"
-          />
-          <MetricCard
-            title={`${cardPrefix} EXPENSES`}
-            value={formatCurrency(periodExpenseTotal)}
-            icon={<Activity size={24} className="text-white" />}
-            colorClass="metric-card-red shadow-red-500/20"
-          />
-          <MetricCard
-            title={`${cardPrefix} NET PROFIT`}
-            value={formatCurrency(periodProfit - periodExpenseTotal)}
-            icon={<TrendingUp size={24} className="text-white" />}
-            colorClass={periodProfit - periodExpenseTotal >= 0 ? "metric-card-emerald shadow-emerald-500/20" : "metric-card-red shadow-red-500/20"}
-          />
-          <MetricCard
-            title={`${cardPrefix} CASH`}
-            value={formatCurrency(periodCash)}
-            icon={<Banknote size={24} className="text-white" />}
-            colorClass="metric-card-emerald shadow-emerald-500/20"
-            extra={`+ ${formatCurrency(periodRecoveredCredit)} Recovered Credit`}
-          />
-          <MetricCard
-            title={`${cardPrefix} ONLINE`}
-            value={formatCurrency(periodOnline)}
-            icon={<RefreshCw size={24} className="text-white" />}
-            colorClass="metric-card-cyan shadow-cyan-500/20"
-          />
-          <MetricCard
-            title={`${cardPrefix} CREDIT`}
-            value={formatCurrency(periodCredit)}
-            icon={<RefreshCw size={24} className="text-white" />}
-            colorClass="metric-card-pink shadow-fuchsia-500/20"
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <MetricCard title={`${cardPrefix} TOTAL SALE (NET)`} value={formatCurrency(metrics.totalSale)} icon={<DollarSign size={24} className="text-white" />} colorClass="metric-card-violet shadow-violet-500/20" extra={`Gross ${formatCurrency(metrics.grossSale)} · Returns ${formatCurrency(metrics.returns)}`} />
+          <MetricCard title={`${cardPrefix} COGS`} value={formatCurrency(metrics.cogs)} icon={<Package size={24} className="text-white" />} colorClass="metric-card-orange shadow-orange-500/20" />
+          <MetricCard title={`${cardPrefix} GROSS PROFIT`} value={formatCurrency(metrics.grossProfit)} icon={<TrendingUp size={24} className="text-white" />} colorClass="metric-card-orange shadow-orange-500/20" extra={`${metrics.grossProfitPercent.toFixed(2)}% margin`} />
+          <MetricCard title={`${cardPrefix} GROSS PROFIT %`} value={`${metrics.grossProfitPercent.toFixed(2)}%`} icon={<TrendingUp size={24} className="text-white" />} colorClass="metric-card-emerald shadow-emerald-500/20" extra={`${formatCurrency(metrics.grossProfit)} / ${formatCurrency(metrics.totalSale)}`} />
+          <MetricCard title={`${cardPrefix} TOTAL EXPENSE`} value={formatCurrency(metrics.totalExpense)} icon={<Activity size={24} className="text-white" />} colorClass="metric-card-red shadow-red-500/20" extra={`Paid ${formatCurrency(metrics.paidExpenses)} · Bills ${formatCurrency(metrics.billsIncurred)}`} />
+          <MetricCard title={`${cardPrefix} NET PROFIT`} value={formatCurrency(metrics.netProfit)} icon={<TrendingUp size={24} className="text-white" />} colorClass={metrics.netProfit >= 0 ? "metric-card-emerald shadow-emerald-500/20" : "metric-card-red shadow-red-500/20"} />
+          <MetricCard title={`${cardPrefix} CASH SALE`} value={formatCurrency(metrics.cashSale)} icon={<Banknote size={24} className="text-white" />} colorClass="metric-card-emerald shadow-emerald-500/20" extra={`+ ${formatCurrency(periodRecoveredCredit)} Recovered Credit`} />
+          <MetricCard title={`${cardPrefix} ONLINE SALE`} value={formatCurrency(metrics.onlineSale)} icon={<RefreshCw size={24} className="text-white" />} colorClass="metric-card-cyan shadow-cyan-500/20" />
+          <MetricCard title={`${cardPrefix} CREDIT SALE`} value={formatCurrency(metrics.creditSale)} icon={<RefreshCw size={24} className="text-white" />} colorClass="metric-card-pink shadow-fuchsia-500/20" />
+          <MetricCard title={`${cardPrefix} RETURNS`} value={formatCurrency(metrics.returns)} icon={<TrendingDown size={24} className="text-white" />} colorClass="metric-card-red shadow-red-500/20" extra={`${metrics.returnCount} return${metrics.returnCount === 1 ? '' : 's'}`} />
         </div>
 
 
       </div>
       <div className="grid grid-cols-1 gap-8">
         <div className="glass-card p-6">
-          <div className="flex items-center justify-between mb-8">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-6">
             <div className="flex items-center gap-3">
               <Activity className="text-blue-600" size={20} />
-              <h3 className="text-lg font-bold text-slate-900">Sales Trend (Last 30 Days)</h3>
-            </div>
-            <div className="flex items-center gap-4 text-[10px] font-bold uppercase tracking-wider">
-              <div className="flex items-center gap-1.5">
-                <div className="w-3 h-1 bg-blue-500 rounded-full"></div>
-                <span className="text-slate-500">Revenue (Rs)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <div className="w-3 h-1 bg-fuchsia-400 rounded-full"></div>
-                <span className="text-slate-500">Transactions</span>
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">{trendTitle}</h3>
+                <p className="text-xs text-slate-500">
+                  Revenue {formatCurrency(trend.totals.revenue)} · Cash {formatCurrency(trend.totals.cash)} · Online {formatCurrency(trend.totals.online)} · Credit {formatCurrency(trend.totals.credit)} · Returns {formatCurrency(trend.totals.returns)} · {trend.totals.transactions} transactions · {trend.totals.distinctCustomers} named customers
+                  {trend.excludedLegacy ? ` · ${trend.excludedLegacy} legacy Rs 1 allowance excluded` : ''}
+                </p>
               </div>
             </div>
           </div>
           <div className="h-[350px] w-full">
             <ResponsiveContainer width="100%" height="100%" minHeight={0} minWidth={0}>
-              <AreaChart data={salesTrendData}>
-                <defs>
-                  <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.1} />
-                    <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
+              <ComposedChart data={trend.buckets}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-                <XAxis
-                  dataKey="date"
-                  stroke="#94a3b8"
-                  fontSize={10}
-                  tickLine={false}
-                  axisLine={false}
-                  dy={10}
-                />
-                <YAxis
-                  stroke="#94a3b8"
-                  fontSize={10}
-                  tickLine={false}
-                  axisLine={false}
-                  tickFormatter={(value) => `${value / 1000}k`}
-                />
-                <Tooltip
-                  contentStyle={{ backgroundColor: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="revenue"
-                  stroke="#3b82f6"
-                  strokeWidth={3}
-                  fillOpacity={1}
-                  fill="url(#colorRevenue)"
-                />
-                <Area
-                  type="monotone"
-                  dataKey="transactions"
-                  stroke="#e879f9"
-                  strokeWidth={3}
-                  fill="none"
-                />
-              </AreaChart>
+                <XAxis dataKey="label" stroke="#94a3b8" fontSize={10} tickLine={false} axisLine={false} dy={10} interval="preserveStartEnd" />
+                <YAxis yAxisId="revenue" stroke="#94a3b8" fontSize={10} tickLine={false} axisLine={false} tickFormatter={(value) => `${value / 1000}k`} />
+                <YAxis yAxisId="count" orientation="right" stroke="#c026d3" fontSize={10} tickLine={false} axisLine={false} allowDecimals={false} />
+                <Tooltip contentStyle={{ backgroundColor: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
+                <Legend />
+                <Bar yAxisId="revenue" dataKey="revenue" name="Sale revenue (Rs)" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                <Line yAxisId="count" type="monotone" dataKey="transactions" name="Transactions" stroke="#e879f9" strokeWidth={3} dot={false} />
+                <Line yAxisId="count" type="monotone" dataKey="distinctCustomers" name="Named customers" stroke="#059669" strokeWidth={3} dot={false} />
+              </ComposedChart>
             </ResponsiveContainer>
           </div>
+          <div className="overflow-x-auto mt-6">
+            <table className="w-full text-xs">
+              <thead><tr className="text-left text-slate-400 uppercase tracking-wider">
+                <th className="py-2 pr-3">{activePeriod === 'daily' ? 'Hour (PKT)' : 'Day'}</th>
+                <th className="py-2 pr-3 text-right">Sale</th><th className="py-2 pr-3 text-right">Cash</th>
+                <th className="py-2 pr-3 text-right">Online</th><th className="py-2 pr-3 text-right">Credit</th>
+                <th className="py-2 pr-3 text-right">Returns</th><th className="py-2 pr-3 text-right">Transactions</th>
+                <th className="py-2 text-right">Named customers</th>
+              </tr></thead>
+              <tbody>
+                {trend.buckets.filter(b => b.transactions || b.returnTransactions).map(b => (
+                  <tr key={b.key} className="border-t border-slate-100">
+                    <td className="py-2 pr-3 font-bold text-slate-700">{b.label}</td>
+                    <td className="py-2 pr-3 text-right">{formatCurrency(b.revenue)}</td>
+                    <td className="py-2 pr-3 text-right">{formatCurrency(b.cash)}</td>
+                    <td className="py-2 pr-3 text-right">{formatCurrency(b.online)}</td>
+                    <td className="py-2 pr-3 text-right">{formatCurrency(b.credit)}</td>
+                    <td className="py-2 pr-3 text-right">{formatCurrency(b.returns)}</td>
+                    <td className="py-2 pr-3 text-right">{b.transactions}</td>
+                    <td className="py-2 text-right">{b.distinctCustomers}</td>
+                  </tr>
+                ))}
+                <tr className="border-t-2 border-slate-200 font-black">
+                  <td className="py-2 pr-3">Total</td>
+                  <td className="py-2 pr-3 text-right">{formatCurrency(trend.totals.revenue)}</td>
+                  <td className="py-2 pr-3 text-right">{formatCurrency(trend.totals.cash)}</td>
+                  <td className="py-2 pr-3 text-right">{formatCurrency(trend.totals.online)}</td>
+                  <td className="py-2 pr-3 text-right">{formatCurrency(trend.totals.credit)}</td>
+                  <td className="py-2 pr-3 text-right">{formatCurrency(trend.totals.returns)}</td>
+                  <td className="py-2 pr-3 text-right">{trend.totals.transactions}</td>
+                  <td className="py-2 text-right">{trend.totals.distinctCustomers}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
-
-
-
       </div>
       {/* Footer Badge */}
       <div className="flex justify-center pt-4">
