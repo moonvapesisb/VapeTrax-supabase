@@ -191,3 +191,66 @@ export function summarizeCredit(entries: CreditEntry[], monthKey: string): Credi
 }
 
 export const monthKeyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+
+export type PaymentMethodKey = 'cash' | 'online' | 'credit' | 'split' | 'return' | 'other';
+
+export interface PaymentBreakdown {
+  totalCount: number;
+  totalAmount: number;
+  /** Receipt counts by paymentMethod — sums exactly to totalCount. */
+  counts: Record<PaymentMethodKey, number>;
+  /** Receipt totalAmount by paymentMethod — sums exactly to totalAmount. */
+  amounts: Record<PaymentMethodKey, number>;
+  /** Money received by tender: split parts distributed to cash/online/credit. */
+  receivedCash: number;
+  receivedOnline: number;
+  creditAmount: number;
+  /** Split receipts whose parts do not add to the receipt total (data gap). */
+  splitUnallocated: number;
+  /** Unknown paymentMethod values folded into 'other', e.g. 'card'. */
+  otherMethods: string[];
+}
+
+const PAYMENT_KEYS: PaymentMethodKey[] = ['cash', 'online', 'credit', 'split', 'return', 'other'];
+
+/**
+ * Sales History payment breakdown. Every receipt is counted once under its
+ * paymentMethod (unknown/missing values, e.g. legacy 'card', go to 'other'),
+ * so counts and amounts always reconcile to the totals — the old cards
+ * showed no Online count, leaving online receipts unaccounted.
+ */
+export function paymentBreakdown(sales: any[]): PaymentBreakdown {
+  const counts = Object.fromEntries(PAYMENT_KEYS.map(k => [k, 0])) as Record<PaymentMethodKey, number>;
+  const amounts = Object.fromEntries(PAYMENT_KEYS.map(k => [k, 0])) as Record<PaymentMethodKey, number>;
+  const other = new Set<string>();
+  let receivedCash = 0, receivedOnline = 0, creditAmount = 0, splitUnallocated = 0;
+  for (const s of sales || []) {
+    const raw = String(s?.paymentMethod || '').trim().toLowerCase();
+    const key: PaymentMethodKey = (PAYMENT_KEYS as string[]).includes(raw) && raw !== 'other'
+      ? (raw as PaymentMethodKey) : 'other';
+    if (key === 'other') other.add(raw || '(blank)');
+    const total = num(s?.totalAmount);
+    counts[key] += 1;
+    amounts[key] = round2(amounts[key] + total);
+    if (key === 'cash') receivedCash += total;
+    else if (key === 'online') receivedOnline += total;
+    else if (key === 'credit') creditAmount += total;
+    else if (key === 'split') {
+      const parts = parseSplit(s?.splitAmounts);
+      receivedCash += parts.cash;
+      receivedOnline += parts.online;
+      creditAmount += parts.credit;
+      splitUnallocated += total - (parts.cash + parts.online + parts.credit);
+    }
+  }
+  return {
+    totalCount: (sales || []).length,
+    totalAmount: round2(PAYMENT_KEYS.reduce((a, k) => a + amounts[k], 0)),
+    counts, amounts,
+    receivedCash: round2(receivedCash),
+    receivedOnline: round2(receivedOnline),
+    creditAmount: round2(creditAmount),
+    splitUnallocated: round2(splitUnallocated),
+    otherMethods: [...other].sort(),
+  };
+}
