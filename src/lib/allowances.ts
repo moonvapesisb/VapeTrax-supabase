@@ -146,10 +146,13 @@ export const recordUsageByCode = (p: {
 export interface AllowanceProduct {
   id: string; name: string; category: string | null;
   stockQuantity: number | null; sellingPrice: number | null;
+  /** Coil weighted-average cost maintained by inventory purchases. */
+  costPrice: number | null;
+  unitCostPerMl: number | null;
 }
 export async function fetchAllowanceProducts(shopId: string): Promise<AllowanceProduct[]> {
   return fetchAllPages((from, to) => (supabase as any).from('products')
-    .select('id,name,category,stockQuantity,sellingPrice')
+    .select('id,name,category,stockQuantity,sellingPrice,costPrice,unitCostPerMl')
     .eq('shopId', shopId).in('category', ['e-liquid', 'coil', 'coils'])
     .order('name').range(from, to));
 }

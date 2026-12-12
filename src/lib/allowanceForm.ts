@@ -61,7 +61,7 @@ export function validateAllowanceForm(
     if (!Number.isInteger(v.coilMonthlyLimit) || v.coilMonthlyLimit < 0)
       return 'Coils per month must be a whole number, 0 or more.';
     if (v.coilBenefitType === 'discounted' && (!Number.isFinite(v.coilPrice) || v.coilPrice < 0))
-      return 'Coil price must be Rs 0 or more.';
+      return 'Employee pays for coil must be Rs 0 or more.';
   }
   if (opts.creatingCustomer) {
     if (!(opts.newCustomerName || v.employeeName).trim()) return 'New employee/customer name is required.';
@@ -90,4 +90,45 @@ export function validateCodePair(code: string, confirmCode: string): string | nu
 export const EMPLOYEE_AUTO_LOCK_MS = 120000;
 export function shouldAutoLock(lastActivityMs: number, nowMs: number, busy: boolean): boolean {
   return !busy && nowMs - lastActivityMs >= EMPLOYEE_AUTO_LOCK_MS;
+}
+
+export interface CoilAllowancePreview {
+  withinBenefit: number;
+  overBenefit: number;
+  weightedAverageCost: number;
+  employeePayable: number;
+  allowanceExpense: number;
+  costMissing: boolean;
+}
+
+/**
+ * Preview coil accounting exactly as the RPC records it.
+ * coilPrice is what the employee pays for a benefit coil (Sabtain 0,
+ * Talha 500); it is NOT the coil cost. Allowance expense uses the
+ * selected coil product's costPrice, which inventory purchases keep
+ * as that product's weighted-average cost.
+ */
+export function previewCoilAllowance(input: {
+  quantity: number;
+  coilsRemaining: number;
+  employeePaysPerBenefitCoil: number;
+  weightedAverageCost: number | null | undefined;
+  sellingPrice: number | null | undefined;
+}): CoilAllowancePreview {
+  const quantity = Math.max(0, Number(input.quantity) || 0);
+  const withinBenefit = Math.min(quantity, Math.max(0, Number(input.coilsRemaining) || 0));
+  const overBenefit = quantity - withinBenefit;
+  const employeePays = Math.max(0, Number(input.employeePaysPerBenefitCoil) || 0);
+  const cost = Math.max(0, Number(input.weightedAverageCost) || 0);
+  const selling = Math.max(0, Number(input.sellingPrice) || 0);
+  return {
+    withinBenefit,
+    overBenefit,
+    weightedAverageCost: cost,
+    employeePayable: Math.round((withinBenefit * employeePays + overBenefit * selling) * 100) / 100,
+    allowanceExpense: cost > 0
+      ? Math.round(withinBenefit * Math.max(cost - employeePays, 0) * 100) / 100
+      : 0,
+    costMissing: withinBenefit > 0 && cost <= 0,
+  };
 }
