@@ -57,9 +57,14 @@ export const VendorLedger: React.FC<{ shopId: string | null }> = ({ shopId }) =>
         label: `Bill — ${b.description || b.category}${b.kind === 'inventory' ? ' (inventory)' : ''}`,
         debit: Number(b.amount), credit: 0,
       })),
-      ...payments.filter(p => p.vendorId === vendorId).map(p => ({
-        date: p.paymentDate, label: 'Bill payment', debit: 0, credit: Number(p.amount),
-      })),
+      ...payments.filter(p => p.vendorId === vendorId).flatMap(p => [
+        { date: p.paymentDate, label: 'Bill payment', debit: 0, credit: Number(p.amount) },
+        // Reversed payments stay visible for audit: payment + reversal, net zero.
+        ...(p.reversedAt ? [{
+          date: p.reversedAt, label: 'Bill payment reversed',
+          debit: Number(p.amount), credit: 0,
+        }] : []),
+      ]),
       // Paid expenses (incl. one-step inventory purchases): purchase and
       // payment in one line — debit = credit, zero payable effect.
       ...expenses.filter(e => e.vendorId === vendorId).map(e => ({
