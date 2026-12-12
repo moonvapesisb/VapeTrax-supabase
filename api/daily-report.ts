@@ -222,7 +222,7 @@ export default async function handler(req: any, res: any) {
 
     const { data: accounts, error: accountError } = await supabase
       .from('finance_accounts')
-      .select('name,type,balance,isArchived')
+      .select('*')
       .eq('ownerShopId', shopId)
       .eq('isArchived', false)
       .limit(100);
@@ -253,8 +253,21 @@ export default async function handler(req: any, res: any) {
       buildStockAlerts(products, usageSales, reportEndMs);
 
     const cashAccounts = (accounts || [])
-      .filter((a: any) => !/receivable|payable/i.test(String(a.name || '')))
-      .map((a: any) => ({ name: a.name, type: a.type, balance: num(a.balance) }));
+      .filter((a: any) => {
+        const cls = a.accountClass ||
+          (a.type === 'shopCash' ? 'cash'
+            : a.type === 'primaryOnline' ? 'online'
+            : /payable/i.test(String(a.name || '')) ? 'currentLiability'
+            : /receivable/i.test(String(a.name || '')) ? 'otherCurrentAsset'
+            : 'online');
+        return cls === 'cash' || cls === 'online';
+      })
+      .map((a: any) => ({
+        name: a.name,
+        type: a.type,
+        accountClass: a.accountClass || (a.type === 'shopCash' ? 'cash' : 'online'),
+        balance: num(a.balance),
+      }));
     const cashTotal = cashAccounts.reduce((sum: number, a: any) => sum + a.balance, 0);
 
     return res.status(200).json({
