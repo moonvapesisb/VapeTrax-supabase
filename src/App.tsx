@@ -27,6 +27,7 @@ import Transfers from './pages/Transfers';
 import ManageCash from './pages/ManageCash';
 import Finance from './pages/Finance';
 import EmployeeAllowance from './pages/EmployeeAllowance';
+import Utilities from './pages/Utilities';
 
 const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return (
@@ -139,6 +140,12 @@ function App() {
             <Route path="/employee-allowance" element={
               <ProtectedRoute>
                 <Layout><EmployeeAllowance /></Layout>
+              </ProtectedRoute>
+            } />
+
+            <Route path="/utilities" element={
+              <ProtectedRoute>
+                <Layout><Utilities /></Layout>
               </ProtectedRoute>
             } />
 
