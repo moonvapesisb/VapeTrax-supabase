@@ -213,7 +213,10 @@ const executeItemRpc = (item: SyncOperation) => {
         return supabase.rpc('process_stock_adjustment', args);
       }
       case 'create_finance_account':
-        return supabase.rpc('create_finance_account', {
+        // New payloads carry class/scope. Old queued payloads predate
+        // classification and were created as shared secondary banks, so
+        // preserve that intent through v2 instead of silently shop-only.
+        return supabase.rpc('create_finance_account_v2', {
           p_id: str(p.p_id),
           p_shop_id: str(p.p_shop_id),
           p_name: str(p.p_name),
@@ -222,14 +225,25 @@ const executeItemRpc = (item: SyncOperation) => {
           p_account_number: optStr(p.p_account_number),
           p_opening_balance: numVal(p.p_opening_balance, 0),
           p_opening_tx_id: optStr(p.p_opening_tx_id),
+          p_account_class: optStr(p.p_account_class) ?? 'online',
+          p_share_scope: optStr(p.p_share_scope) ?? 'sharedLinked',
         });
       case 'update_finance_account':
-        return supabase.rpc('update_finance_account', {
-          p_id: str(p.p_id),
-          p_name: str(p.p_name),
-          p_bank_name: optStr(p.p_bank_name),
-          p_account_number: optStr(p.p_account_number),
-        });
+        return p.p_account_class != null || p.p_share_scope != null
+          ? supabase.rpc('update_finance_account_v2', {
+              p_id: str(p.p_id),
+              p_name: str(p.p_name),
+              p_bank_name: optStr(p.p_bank_name),
+              p_account_number: optStr(p.p_account_number),
+              p_account_class: optStr(p.p_account_class),
+              p_share_scope: optStr(p.p_share_scope),
+            })
+          : supabase.rpc('update_finance_account', {
+              p_id: str(p.p_id),
+              p_name: str(p.p_name),
+              p_bank_name: optStr(p.p_bank_name),
+              p_account_number: optStr(p.p_account_number),
+            });
       case 'archive_finance_account':
         return supabase.rpc('archive_finance_account', {
           p_id: str(p.p_id),
