@@ -26,7 +26,10 @@ import { MAX_DELETE_AT_ONCE, REASONS, useShopPermissions } from '../lib/permissi
 import { db, type ExpenseRow, type FinanceAccountRow } from '../lib/db';
 import { syncFinanceFromCloud } from '../lib/sync';
 import { BillsPanel, VendorsPanel, useBillsData } from '../components/expenses/BillsVendors';
-import { recordPaidInventoryExpense, type BillItemInput, type VendorRow } from '../lib/bills';
+import {
+  recordPaidInventoryExpense, deleteExpenseOnline,
+  type BillItemInput, type VendorRow,
+} from '../lib/bills';
 import {
   canWriteFinanceAccount,
   deleteExpenseWithAccount,
@@ -119,6 +122,29 @@ const Expenses: React.FC = () => {
       return;
     }
     if (!shopId) return;
+    // Inventory purchase: stock must be reversed on the server in the
+    // same transaction as the refund, or delete blocks naming the
+    // product already sold. Never the offline path — that would
+    // refund money and silently leave the stock behind.
+    if (billsData.inventoryExpenseIds.has(expense.id)) {
+      if (!navigator.onLine) {
+        toast.error('Deleting an inventory purchase needs internet so stock can be reversed safely.');
+        return;
+      }
+      if (window.confirm('Delete this inventory purchase? The stock it added will be removed, cost recalculated, and the account refunded. If that stock has already been sold, delete is blocked.')) {
+        try {
+          await deleteExpenseOnline({ shopId, expenseId: expense.id });
+          await db.expenses.delete(expense.id);
+          await syncFinanceFromCloud(shopId);
+          await billsData.reload();
+          toast.success('Inventory purchase deleted, stock reversed and account refunded');
+        } catch (error: unknown) {
+          console.error('Inventory expense delete error:', error);
+          toast.error(friendlyError(error, 'The inventory purchase could not be deleted.'));
+        }
+      }
+      return;
+    }
     if (window.confirm('Are you sure you want to delete this expense? Any linked account debit will be refunded.')) {
       try {
         await deleteExpenseWithAccount({
@@ -146,6 +172,10 @@ const Expenses: React.FC = () => {
     if (!selectedIds.length) return;
     if (selectedIds.length > MAX_DELETE_AT_ONCE) {
       toast.error(MASS_DELETE_MESSAGE);
+      return;
+    }
+    if (selectedIds.some(id => billsData.inventoryExpenseIds.has(id))) {
+      toast.error('Selection includes an inventory purchase. Delete inventory purchases one by one so stock is reversed safely. Nothing was deleted.');
       return;
     }
     const ids = [...selectedIds];
@@ -213,10 +243,11 @@ const Expenses: React.FC = () => {
       {tab === 'bills' && (
         <BillsPanel shopId={shopId} isAdmin={!isCashier} vendors={billsData.vendors}
           bills={billsData.bills} recurring={billsData.recurring}
+          payments={billsData.payments}
           accounts={writableAccounts} categories={categories} reload={billsData.reload} />
       )}
       {tab === 'vendors' && (
-        <VendorsPanel shopId={shopId} vendors={billsData.vendors}
+        <VendorsPanel shopId={shopId} isAdmin={!isCashier} vendors={billsData.vendors}
           bills={billsData.bills} reload={billsData.reload} />
       )}
       {tab === 'expenses' && (<>
@@ -370,8 +401,14 @@ const Expenses: React.FC = () => {
                   <td className="px-6 py-4 text-right">
                     {!isCashier && (
                       <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button 
-                          onClick={() => setEditingExpense(expense)}
+                        <button
+                          onClick={() => {
+                            if (billsData.inventoryExpenseIds.has(expense.id)) {
+                              toast.error('Inventory purchases cannot be edited because stock and cost are linked. Delete it (stock reverses) and record it again.');
+                              return;
+                            }
+                            setEditingExpense(expense);
+                          }}
                           className="p-2 hover:bg-violet-50 rounded-lg text-slate-400 hover:text-violet-600 transition-all" 
                           title="Edit"
                         >

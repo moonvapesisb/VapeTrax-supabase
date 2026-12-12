@@ -1324,6 +1324,7 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
     sellingPrice: isEditing ? (product?.sellingPrice || 0) : '',
     stockQuantity: isEditing ? (product?.stockQuantity || 0) : '',
     bottleSize: product?.bottleSize || (product ? '' : '30'),
+    deadLevel: product?.minStockLevel ?? product?.lowStockAlert ?? '',
     pricePerMl: isEditing ? (product?.pricePerMl || 0) : 100
   });
   const [addBottleCount, setAddBottleCount] = useState<number | string>('');
@@ -1430,6 +1431,8 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
           sellingPrice,
           unit: finalUnit,
           bottleSize: formData.bottleSize,
+          minStockLevel: formData.deadLevel === '' ? null : Math.max(0, Number(formData.deadLevel) || 0),
+          lowStockAlert: formData.deadLevel === '' ? null : Math.max(0, Number(formData.deadLevel) || 0),
           shopId,
           updatedAt: timestampIso
         };
@@ -1658,7 +1661,8 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
           costPrice,
           sellingPrice,
           stockQuantity: initialMl,
-          minStockLevel: isELiquid ? bottleSizeMl * 2 : 2,
+          minStockLevel: formData.deadLevel === '' ? (isELiquid ? bottleSizeMl * 2 : 2) : Math.max(0, Number(formData.deadLevel) || 0),
+          lowStockAlert: formData.deadLevel === '' ? (isELiquid ? bottleSizeMl * 2 : 2) : Math.max(0, Number(formData.deadLevel) || 0),
           unit: finalUnit,
           bottleSize: formData.bottleSize,
           ...(isELiquid ? { unitCostPerMl, pricePerMl } : {}),
@@ -1812,6 +1816,17 @@ const ProductModal: React.FC<{ product?: any, onClose: () => void }> = ({ produc
                 className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:ring-2 focus:ring-violet-500/20 outline-none transition-all"
               />
             </div>
+          </div>
+
+          {/* Dead level (reorder level); blank deletes/clears it on edit */}
+          <div className="space-y-2">
+            <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+              Dead Level ({formData.category === 'e-liquid' ? 'ml' : 'pieces'}) — alert at/below this stock
+            </label>
+            <input type="number" min={0} value={formData.deadLevel}
+              onChange={(e) => setFormData({...formData, deadLevel: e.target.value})}
+              onFocus={handleNumericFocus} placeholder="Blank = no dead level"
+              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:ring-2 focus:ring-violet-500/20 outline-none transition-all" />
           </div>
 
           {/* Stock */}
