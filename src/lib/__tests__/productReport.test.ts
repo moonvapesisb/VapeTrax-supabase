@@ -4,6 +4,8 @@ import {
   computeProductReport,
   groupProductEntriesByDay,
   normalizeProductMovements,
+  productMovementRequestKey,
+  withProductMovementTimeout,
 } from '../productReport';
 import { computeProfitLoss } from '../profitLoss';
 
@@ -258,4 +260,29 @@ test('stock movements classify purchase, transfer, allowance, sale and adjustmen
   assert.equal(movements[2].quantityChange, -2);
   assert.equal(movements[2].newStock, 28);
   assert.equal(movements[0].reference, '#123456');
+});
+
+
+test('movement request key is a stable primitive, retry changes it', () => {
+  const key = productMovementRequestKey('shop-1', 'coil-1', '2026-12-01', '2026-12-31', 0);
+  assert.equal(
+    key,
+    productMovementRequestKey('shop-1', 'coil-1', '2026-12-01', '2026-12-31', 0),
+  );
+  assert.notEqual(
+    key,
+    productMovementRequestKey('shop-1', 'coil-1', '2026-12-01', '2026-12-31', 1),
+  );
+  assert.notEqual(
+    key,
+    productMovementRequestKey('shop-1', 'device-1', '2026-12-01', '2026-12-31', 0),
+  );
+});
+
+test('movement timeout rejects a hung query instead of spinning forever', async () => {
+  await assert.rejects(
+    withProductMovementTimeout(new Promise(() => {}), 10),
+    /timed out/,
+  );
+  assert.equal(await withProductMovementTimeout(Promise.resolve(42), 1000), 42);
 });
