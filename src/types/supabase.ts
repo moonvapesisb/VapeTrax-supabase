@@ -397,6 +397,7 @@ export type Database = {
       }
       finance_accounts: {
         Row: {
+          accountClass?: string | null
           accountNumber: string | null
           archivedAt: string | null
           balance: number
@@ -407,11 +408,13 @@ export type Database = {
           isOverdrawn: boolean
           name: string
           ownerShopId: string
+          shareScope?: string | null
           shopId: string
           type: string
           updatedAt: string
         }
         Insert: {
+          accountClass?: string | null
           accountNumber?: string | null
           archivedAt?: string | null
           balance?: number
@@ -422,11 +425,13 @@ export type Database = {
           isOverdrawn?: boolean
           name: string
           ownerShopId: string
+          shareScope?: string | null
           shopId: string
           type: string
           updatedAt?: string
         }
         Update: {
+          accountClass?: string | null
           accountNumber?: string | null
           archivedAt?: string | null
           balance?: number
@@ -437,6 +442,7 @@ export type Database = {
           isOverdrawn?: boolean
           name?: string
           ownerShopId?: string
+          shareScope?: string | null
           shopId?: string
           type?: string
           updatedAt?: string
@@ -1306,6 +1312,32 @@ export type Database = {
       }
       get_linked_shops_finance_summary: {
         Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      create_finance_account_v2: {
+        Args: {
+          p_id: string
+          p_shop_id: string
+          p_name: string
+          p_type: string
+          p_bank_name?: string | null
+          p_account_number?: string | null
+          p_opening_balance?: number
+          p_opening_tx_id?: string | null
+          p_account_class?: string | null
+          p_share_scope?: string | null
+        }
+        Returns: Json
+      }
+      update_finance_account_v2: {
+        Args: {
+          p_id: string
+          p_name: string
+          p_bank_name?: string | null
+          p_account_number?: string | null
+          p_account_class?: string | null
+          p_share_scope?: string | null
+        }
         Returns: Json
       }
       process_checkout: {
