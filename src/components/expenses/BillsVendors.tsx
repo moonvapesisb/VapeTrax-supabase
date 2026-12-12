@@ -6,10 +6,15 @@ import { formatCurrency, cn } from '../../lib/utils';
 import { friendlyError } from '../../lib/errors';
 import { db, type FinanceAccountRow } from '../../lib/db';
 import {
-  fetchVendors, fetchBills, fetchRecurringBills, createVendor, createBill,
+  fetchVendors, fetchBills, fetchRecurringBills, fetchBillPayments,
+  fetchInventoryExpenseIds, createVendor, createBill,
   payBill, createRecurringBill, generateDueBills, billBalance, isOverdue,
+  deleteBill, deleteRecurringBill, setRecurringBillActive, deleteVendor,
+  updateVendor, reverseBillPayment,
   type VendorRow, type BillRow, type RecurringBillRow, type BillItemInput,
+  type BillPaymentRow,
 } from '../../lib/bills';
+import { karachiToday } from '../../lib/recurringSchedule';
 
 const inputCls = 'w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/20';
 const labelCls = 'text-xs font-bold text-slate-400 uppercase tracking-widest ml-1';
@@ -18,21 +23,37 @@ export function useBillsData(shopId: string | null) {
   const [vendors, setVendors] = useState<VendorRow[]>([]);
   const [bills, setBills] = useState<BillRow[]>([]);
   const [recurring, setRecurring] = useState<RecurringBillRow[]>([]);
+  const [payments, setPayments] = useState<BillPaymentRow[]>([]);
+  const [inventoryExpenseIds, setInventoryExpenseIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const reload = useCallback(async () => {
     if (!shopId) return;
+    // Recurring bills become unpaid bills when due. This hook runs on
+    // Bills & Expense page load, so due bills appear here to pay.
+    // Generation errors are surfaced, never swallowed silently.
+    let generationError: string | null = null;
     try {
-      await generateDueBills(shopId).catch(() => undefined);
-      const [v, b, r] = await Promise.all([
+      const generated = await generateDueBills(shopId);
+      if (generated && generated.created > 0) {
+        toast.success(`${generated.created} recurring bill(s) due — added to Bills to pay`);
+      }
+    } catch (e: unknown) {
+      generationError = friendlyError(e,
+        'Recurring bills could not be checked for due bills. Please try again.');
+    }
+    try {
+      const [v, b, r, p, inv] = await Promise.all([
         fetchVendors(shopId), fetchBills(shopId), fetchRecurringBills(shopId),
+        fetchBillPayments(shopId), fetchInventoryExpenseIds(shopId),
       ]);
-      setVendors(v); setBills(b); setRecurring(r); setError(null);
+      setVendors(v); setBills(b); setRecurring(r); setPayments(p);
+      setInventoryExpenseIds(inv); setError(generationError);
     } catch (e: unknown) {
       setError(friendlyError(e, 'Bills could not be loaded. Has the Bills migration been applied?'));
     }
   }, [shopId]);
   useEffect(() => { void reload(); }, [reload]);
-  return { vendors, bills, recurring, error, reload };
+  return { vendors, bills, recurring, payments, inventoryExpenseIds, error, reload };
 }
 
 const Modal: React.FC<{ title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }> =
@@ -48,9 +69,44 @@ const Modal: React.FC<{ title: string; onClose: () => void; children: React.Reac
     </div>
   );
 
+/** Confirm dialog for delete/reverse actions (admin, money/stock). */
+const ConfirmModal: React.FC<{
+  title: string; body: React.ReactNode; confirmLabel: string;
+  blocked?: boolean; onClose: () => void; onConfirm: () => Promise<void>;
+}> = ({ title, body, confirmLabel, blocked, onClose, onConfirm }) => {
+  const [saving, setSaving] = useState(false);
+  return (
+    <Modal title={title} onClose={onClose}>
+      <div className="p-6 space-y-4">
+        <div className="text-sm text-slate-600 space-y-2">{body}</div>
+        <div className="flex gap-2">
+          <button onClick={onClose}
+            className="flex-1 py-3 bg-white border border-slate-200 text-slate-700 font-bold rounded-xl uppercase tracking-widest text-xs">
+            {blocked ? 'Close' : 'Cancel'}
+          </button>
+          {!blocked && (
+            <button disabled={saving}
+              onClick={async () => {
+                setSaving(true);
+                try { await onConfirm(); onClose(); }
+                finally { setSaving(false); }
+              }}
+              className="flex-1 py-3 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl uppercase tracking-widest text-xs disabled:opacity-50">
+              {saving ? 'Working...' : confirmLabel}
+            </button>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+};
+
 export const VendorsPanel: React.FC<{
-  shopId: string | null; vendors: VendorRow[]; bills: BillRow[]; reload: () => Promise<void>;
-}> = ({ shopId, vendors, bills, reload }) => {
+  shopId: string | null; isAdmin: boolean; vendors: VendorRow[]; bills: BillRow[];
+  reload: () => Promise<void>;
+}> = ({ shopId, isAdmin, vendors, bills, reload }) => {
+  const [deleting, setDeleting] = useState<VendorRow | null>(null);
+  const [toggling, setToggling] = useState<VendorRow | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({ name: '', phone: '', email: '', notes: '' });
   const [saving, setSaving] = useState(false);
@@ -83,7 +139,7 @@ export const VendorsPanel: React.FC<{
       <div className="glass-card overflow-hidden">
         <table className="w-full text-left">
           <thead><tr className="bg-slate-50/50 border-b border-slate-100">
-            {['Vendor', 'Phone', 'Balance Payable'].map(h =>
+            {['Vendor', 'Phone', 'Balance Payable', ''].map(h =>
               <th key={h} className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest">{h}</th>)}
           </tr></thead>
           <tbody className="divide-y divide-slate-100">
@@ -93,6 +149,18 @@ export const VendorsPanel: React.FC<{
                 <td className="px-6 py-4 text-sm text-slate-600">{v.phone ?? '—'}</td>
                 <td className={cn('px-6 py-4 font-bold', (balanceByVendor.get(v.id) ?? 0) > 0 ? 'text-red-600' : 'text-slate-500')}>
                   {formatCurrency(balanceByVendor.get(v.id) ?? 0)}
+                </td>
+                <td className="px-6 py-4 text-right">
+                  {isAdmin && (
+                    <span className="inline-flex gap-2">
+                      <button onClick={() => setToggling(v)}
+                        className="px-3 py-2 bg-white border border-slate-200 text-slate-700 rounded-lg text-xs font-bold uppercase tracking-wider">
+                        {v.isActive ? 'Deactivate' : 'Reactivate'}
+                      </button>
+                      <button aria-label={`Delete vendor ${v.name}`} onClick={() => setDeleting(v)}
+                        className="p-2 text-slate-400 hover:text-red-600"><Trash2 size={18} /></button>
+                    </span>
+                  )}
                 </td>
               </tr>
             ))}
@@ -116,18 +184,60 @@ export const VendorsPanel: React.FC<{
           </form>
         </Modal>
       )}
+      {deleting && shopId && (
+        <ConfirmModal title={`Delete vendor — ${deleting.name}`} confirmLabel="Delete Vendor"
+          onClose={() => setDeleting(null)}
+          body={<p>Only a vendor with no bills, payments, expenses or recurring bills can be
+            deleted. If records exist, delete is blocked and you should deactivate the
+            vendor instead so history stays correct.</p>}
+          onConfirm={async () => {
+            try {
+              await deleteVendor({ shopId, id: deleting.id });
+              toast.success('Vendor deleted'); await reload();
+            } catch (err) { toast.error(friendlyError(err, 'Vendor could not be deleted.')); }
+          }} />
+      )}
+      {toggling && shopId && (
+        <ConfirmModal
+          title={`${toggling.isActive ? 'Deactivate' : 'Reactivate'} vendor — ${toggling.name}`}
+          confirmLabel={toggling.isActive ? 'Deactivate' : 'Reactivate'}
+          onClose={() => setToggling(null)}
+          body={<p>{toggling.isActive
+            ? 'The vendor will no longer appear for new bills or expenses. Existing bills, payments and ledger history stay unchanged.'
+            : 'The vendor will appear again for new bills and expenses.'}</p>}
+          onConfirm={async () => {
+            try {
+              await updateVendor({
+                id: toggling.id, shopId, name: toggling.name,
+                phone: toggling.phone ?? undefined, email: toggling.email ?? undefined,
+                notes: toggling.notes ?? undefined, isActive: !toggling.isActive,
+              });
+              toast.success(toggling.isActive ? 'Vendor deactivated' : 'Vendor reactivated');
+              await reload();
+            } catch (err) { toast.error(friendlyError(err, 'Vendor could not be updated.')); }
+          }} />
+      )}
     </div>
   );
 };
 
 export const BillsPanel: React.FC<{
   shopId: string | null; isAdmin: boolean; vendors: VendorRow[]; bills: BillRow[];
-  recurring: RecurringBillRow[]; accounts: FinanceAccountRow[]; categories: string[];
+  recurring: RecurringBillRow[]; payments: BillPaymentRow[];
+  accounts: FinanceAccountRow[]; categories: string[];
   reload: () => Promise<void>;
-}> = ({ shopId, isAdmin, vendors, bills, recurring, accounts, categories, reload }) => {
+}> = ({ shopId, isAdmin, vendors, bills, recurring, payments, accounts, categories, reload }) => {
   const [showCreate, setShowCreate] = useState(false);
   const [showRecurring, setShowRecurring] = useState(false);
   const [paying, setPaying] = useState<BillRow | null>(null);
+  const [deletingBill, setDeletingBill] = useState<BillRow | null>(null);
+  const [deletingRecurring, setDeletingRecurring] = useState<RecurringBillRow | null>(null);
+  const [togglingRecurring, setTogglingRecurring] = useState<RecurringBillRow | null>(null);
+  const [reversingPayment, setReversingPayment] = useState<BillPaymentRow | null>(null);
+  const billById = useMemo(() => new Map(bills.map(b => [b.id, b])), [bills]);
+  const recentPayments = useMemo(
+    () => [...payments].sort((a, b) => b.paymentDate.localeCompare(a.paymentDate)).slice(0, 20),
+    [payments]);
   const vendorName = useMemo(() => new Map(vendors.map(v => [v.id, v.name])), [vendors]);
   const open = bills.filter(b => b.status === 'unpaid' || b.status === 'partly_paid');
   const totalPayable = open.reduce((s, b) => s + billBalance(b), 0);
@@ -151,7 +261,7 @@ export const BillsPanel: React.FC<{
           <Plus size={18} /> Create Bill
         </button>
       </div>
-      {!isAdmin && <p className="text-xs font-medium text-slate-500">Cashiers can create bills. Only the shop admin can pay bills.</p>}
+      {!isAdmin && <p className="text-xs font-medium text-slate-500">Cashiers can create bills. Only the shop admin can pay, delete or reverse bills and recurring bills.</p>}
       <div className="glass-card overflow-hidden">
         <div className="overflow-x-auto"><table className="w-full text-left">
           <thead><tr className="bg-slate-50/50 border-b border-slate-100">
@@ -171,8 +281,14 @@ export const BillsPanel: React.FC<{
                 </td>
                 <td className="px-6 py-4"><span className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest bg-slate-100 text-slate-600">{b.status.replace('_', ' ')}</span></td>
                 <td className="px-6 py-4 text-right">
-                  {isAdmin && billBalance(b) > 0 && b.status !== 'void' && (
-                    <button onClick={() => setPaying(b)} className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold uppercase tracking-wider">Pay</button>
+                  {isAdmin && (
+                    <span className="inline-flex items-center gap-2">
+                      {billBalance(b) > 0 && b.status !== 'void' && (
+                        <button onClick={() => setPaying(b)} className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold uppercase tracking-wider">Pay</button>
+                      )}
+                      <button aria-label="Delete bill" onClick={() => setDeletingBill(b)}
+                        className="p-2 text-slate-400 hover:text-red-600"><Trash2 size={18} /></button>
+                    </span>
                   )}
                 </td>
               </tr>
@@ -183,13 +299,59 @@ export const BillsPanel: React.FC<{
       </div>
       {recurring.length > 0 && (
         <div className="glass-card p-6">
-          <h3 className="font-bold text-slate-900 mb-3">Recurring Bills</h3>
+          <h3 className="font-bold text-slate-900 mb-1">Recurring Bills</h3>
+          <p className="text-xs text-slate-500 mb-3">
+            On each due date an unpaid bill is created above for the admin to pay.
+            It is never recorded as a paid expense automatically.
+          </p>
           {recurring.map(r => (
-            <div key={r.id} className="flex justify-between py-2 border-b border-slate-100 text-sm">
+            <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2 border-b border-slate-100 text-sm">
               <span className="font-semibold text-slate-700">{vendorName.get(r.vendorId) ?? 'Vendor'} — {r.description || r.category}</span>
-              <span className="text-slate-500">{formatCurrency(r.amount)} · {r.frequency} · next {r.nextDueDate}{r.isActive ? '' : ' · paused'}</span>
+              <span className="inline-flex items-center gap-2">
+                <span className="text-slate-500">
+                  {formatCurrency(r.amount)} · {r.frequency} ·{' '}
+                  {r.isActive ? `next bill ${r.nextDueDate}` : 'paused'}
+                </span>
+                {isAdmin && (
+                  <>
+                    <button onClick={() => setTogglingRecurring(r)}
+                      className="px-3 py-1.5 bg-white border border-slate-200 text-slate-700 rounded-lg text-xs font-bold uppercase tracking-wider">
+                      {r.isActive ? 'Pause' : 'Resume'}
+                    </button>
+                    <button aria-label="Delete recurring bill" onClick={() => setDeletingRecurring(r)}
+                      className="p-2 text-slate-400 hover:text-red-600"><Trash2 size={18} /></button>
+                  </>
+                )}
+              </span>
             </div>
           ))}
+        </div>
+      )}
+      {recentPayments.length > 0 && (
+        <div className="glass-card p-6">
+          <h3 className="font-bold text-slate-900 mb-3">Recent Bill Payments</h3>
+          {recentPayments.map(p => {
+            const bill = billById.get(p.billId);
+            return (
+              <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2 border-b border-slate-100 text-sm">
+                <span className="font-semibold text-slate-700">
+                  {vendorName.get(p.vendorId) ?? 'Vendor'} — {bill?.description || bill?.category || 'Bill'}
+                  {p.reversedAt && <span className="ml-2 text-[10px] text-red-600 uppercase font-bold">Reversed</span>}
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <span className="text-slate-500">
+                    {formatCurrency(p.amount)} · {p.paymentDate.slice(0, 10)}
+                  </span>
+                  {isAdmin && !p.reversedAt && (
+                    <button onClick={() => setReversingPayment(p)}
+                      className="px-3 py-1.5 bg-white border border-slate-200 text-slate-700 rounded-lg text-xs font-bold uppercase tracking-wider">
+                      Reverse
+                    </button>
+                  )}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
       {showCreate && shopId && (
@@ -204,6 +366,84 @@ export const BillsPanel: React.FC<{
         <PayBillModal shopId={shopId} bill={paying} accounts={accounts}
           vendorName={vendorName.get(paying.vendorId) ?? 'Vendor'}
           onClose={() => setPaying(null)} reload={reload} />
+      )}
+      {deletingBill && shopId && (
+        <ConfirmModal title="Delete Bill" confirmLabel="Delete Bill"
+          blocked={Number(deletingBill.amountPaid) > 0}
+          onClose={() => setDeletingBill(null)}
+          body={Number(deletingBill.amountPaid) > 0 ? (
+            <p>This bill cannot be deleted because {formatCurrency(deletingBill.amountPaid)} has
+              already been paid against it. Reverse the payment in Recent Bill Payments
+              first, then delete the bill.</p>
+          ) : (
+            <>
+              <p>Delete the {formatCurrency(deletingBill.amount)} bill from{' '}
+                {vendorName.get(deletingBill.vendorId) ?? 'this vendor'}?
+                The vendor payable will reduce by this amount.</p>
+              {deletingBill.kind === 'inventory' && (
+                <p>The stock this purchase added will be removed and cost recalculated.
+                  If that stock has already been sold or a bottle opened, delete is
+                  blocked and the product is named.</p>
+              )}
+              {deletingBill.recurringTemplateId && (
+                <p>This bill came from a recurring template. Deleting it removes this
+                  period only — it will not be recreated. The template continues.</p>
+              )}
+            </>
+          )}
+          onConfirm={async () => {
+            try {
+              await deleteBill({ shopId, billId: deletingBill.id });
+              toast.success('Bill deleted'); await reload();
+            } catch (err) { toast.error(friendlyError(err, 'Bill could not be deleted.')); }
+          }} />
+      )}
+      {deletingRecurring && shopId && (
+        <ConfirmModal title="Delete Recurring Bill" confirmLabel="Delete Recurring Bill"
+          onClose={() => setDeletingRecurring(null)}
+          body={<p>Delete the {deletingRecurring.frequency} recurring bill of{' '}
+            {formatCurrency(deletingRecurring.amount)} for{' '}
+            {vendorName.get(deletingRecurring.vendorId) ?? 'this vendor'}?
+            Bills already created from it stay and stay payable. No new bills will be created.</p>}
+          onConfirm={async () => {
+            try {
+              await deleteRecurringBill({ shopId, id: deletingRecurring.id });
+              toast.success('Recurring bill deleted'); await reload();
+            } catch (err) { toast.error(friendlyError(err, 'Recurring bill could not be deleted.')); }
+          }} />
+      )}
+      {togglingRecurring && shopId && (
+        <ConfirmModal
+          title={`${togglingRecurring.isActive ? 'Pause' : 'Resume'} Recurring Bill`}
+          confirmLabel={togglingRecurring.isActive ? 'Pause' : 'Resume'}
+          onClose={() => setTogglingRecurring(null)}
+          body={<p>{togglingRecurring.isActive
+            ? 'No new bills will be created while paused. Bills already created stay payable.'
+            : 'Bills for every missed due date will be created as unpaid bills to pay, then the normal schedule continues.'}</p>}
+          onConfirm={async () => {
+            try {
+              await setRecurringBillActive({
+                shopId, id: togglingRecurring.id, isActive: !togglingRecurring.isActive,
+              });
+              toast.success(togglingRecurring.isActive
+                ? 'Recurring bill paused' : 'Recurring bill resumed');
+              await reload();
+            } catch (err) { toast.error(friendlyError(err, 'Recurring bill could not be updated.')); }
+          }} />
+      )}
+      {reversingPayment && shopId && (
+        <ConfirmModal title="Reverse Bill Payment" confirmLabel="Reverse Payment"
+          onClose={() => setReversingPayment(null)}
+          body={<p>Reverse the {formatCurrency(reversingPayment.amount)} payment to{' '}
+            {vendorName.get(reversingPayment.vendorId) ?? 'this vendor'}?
+            The money goes back to the account it was paid from, and the bill balance
+            opens again. The payment and its reversal both stay in history.</p>}
+          onConfirm={async () => {
+            try {
+              await reverseBillPayment({ shopId, paymentId: reversingPayment.id });
+              toast.success('Bill payment reversed'); await reload();
+            } catch (err) { toast.error(friendlyError(err, 'Payment could not be reversed.')); }
+          }} />
       )}
     </div>
   );
@@ -357,7 +597,7 @@ const RecurringBillModal: React.FC<{
   const [form, setForm] = useState({
     vendorId: vendors[0]?.id ?? '', category: 'Miscellaneous', description: '',
     amount: '', frequency: 'monthly' as 'monthly' | 'weekly',
-    nextDueDate: new Date().toISOString().split('T')[0],
+    nextDueDate: karachiToday(),
   });
   const [saving, setSaving] = useState(false);
   const submit = async (e: React.FormEvent) => {
@@ -370,7 +610,10 @@ const RecurringBillModal: React.FC<{
         frequency: form.frequency, nextDueDate: form.nextDueDate,
         dueDay: Number(form.nextDueDate.split('-')[2]) || null,
       });
-      toast.success('Recurring bill created'); onClose(); await reload();
+      toast.success(form.nextDueDate <= karachiToday()
+        ? 'Recurring bill created — due bill added to Bills to pay'
+        : `Recurring bill created — first bill on ${form.nextDueDate}`);
+      onClose(); await reload();
     } catch (err) { toast.error(friendlyError(err, 'Recurring bill could not be created.')); }
     finally { setSaving(false); }
   };
@@ -402,7 +645,11 @@ const RecurringBillModal: React.FC<{
             <input required type="date" value={form.nextDueDate}
               onChange={e => setForm({ ...form, nextDueDate: e.target.value })} className={inputCls} /></div>
         </div>
-        <p className="text-xs text-slate-500">A new bill is created automatically on each due date. Unpaid earlier bills stay in the vendor ledger.</p>
+        <p className="text-xs text-slate-500">
+          On each due date this becomes an unpaid bill in Bills for the admin to pay —
+          it is not recorded as a paid expense. Unpaid earlier bills stay in the vendor
+          ledger, so the payable keeps adding up until paid.
+        </p>
         <button disabled={saving} className="w-full py-4 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl uppercase tracking-widest text-xs disabled:opacity-50">
           {saving ? 'Saving...' : 'Create Recurring Bill'}
         </button>
