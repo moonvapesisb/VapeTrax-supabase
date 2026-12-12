@@ -26,6 +26,7 @@ import { toDisplayDate } from '../lib/dates';
 import ConfirmBulkDeleteModal from '../components/ui/ConfirmBulkDeleteModal';
 import CustomerCreditHistoryModal from '../components/credits/CustomerCreditHistoryModal';
 import EmployeeCodeEntry from '../components/credits/EmployeeCodeEntry';
+import EmployeeAllowanceSetup from '../components/credits/EmployeeAllowanceSetup';
 import CustomerModal from '../components/customers/CustomerModal';
 import { announceDeleted } from '../lib/liveSync';
 import { friendlyError } from '../lib/errors';
@@ -78,7 +79,7 @@ const deleteCustomersOnServer = async (shopId: string, ids: string[]) => {
 };
 
 const Customers: React.FC = () => {
-  const { shopId, currentUser } = useAuth();
+  const { shopId, currentUser, userRole } = useAuth();
   const { customers, customersLoading: loading, refetchCustomers } = useData();
   const [searchTerm, setSearchTerm] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
@@ -87,6 +88,7 @@ const Customers: React.FC = () => {
   const [creditCustomerId, setCreditCustomerId] = useState<string | undefined>(undefined);
   const [showHistoryModal, setShowHistoryModal] = useState<any | null>(null);
   const [showCodeEntry, setShowCodeEntry] = useState(false);
+  const [showAllowanceSetup, setShowAllowanceSetup] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState('');
@@ -221,6 +223,14 @@ const Customers: React.FC = () => {
           </div>
         </div>
         <div className="flex items-center gap-3">
+          {userRole === 'admin' && (
+            <button
+              onClick={() => setShowAllowanceSetup(true)}
+              className="flex items-center gap-2 px-6 py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl transition-all shadow-lg shadow-violet-600/20 uppercase tracking-wider text-sm"
+            >
+              Employee Allowance Setup
+            </button>
+          )}
           <button
             onClick={() => setShowCodeEntry(true)}
             className="flex items-center gap-2 px-6 py-3 bg-violet-100 hover:bg-violet-200 text-violet-700 font-bold rounded-xl transition-all uppercase tracking-wider text-sm"
@@ -452,7 +462,15 @@ const Customers: React.FC = () => {
         />
       )}
       {showCodeEntry && (
-        <EmployeeCodeEntry shopId={shopId} onClose={() => setShowCodeEntry(false)} />
+        <EmployeeCodeEntry shopId={shopId} isAdmin={userRole === 'admin'}
+          onOpenSetup={() => { setShowCodeEntry(false); setShowAllowanceSetup(true); }}
+          onClose={() => setShowCodeEntry(false)} />
+      )}
+      {showAllowanceSetup && (
+        <EmployeeAllowanceSetup shopId={shopId} customers={customers}
+          isAdmin={userRole === 'admin'}
+          onCustomersChanged={refetchCustomers}
+          onClose={() => setShowAllowanceSetup(false)} />
       )}
       {showHistoryModal && (
         <CustomerCreditHistoryModal

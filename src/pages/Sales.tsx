@@ -40,7 +40,7 @@ import { announceDeleted } from '../lib/liveSync';
 import { useTableChanged } from '../hooks/useTableChanged';
 import { friendlyError } from '../lib/errors';
 import { REASONS, useShopPermissions } from '../lib/permissions';
-import { saleItemLines, creditAmountOfSale } from '../lib/saleItems';
+import { saleItemLines, creditAmountOfSale, paymentBreakdown } from '../lib/saleItems';
 
 /** Time of a sale's date, or NaN. */
 const saleTime = (sale: any): number => {
@@ -308,6 +308,10 @@ const Sales: React.FC = () => {
   }, [sales, customers, searchTerm, paymentFilter]);
 
   const visibleSales = useMemo(() => filteredSales.slice(0, shownCount), [filteredSales, shownCount]);
+  // Payment breakdown over every loaded sale in the range (same basis as the
+  // stat cards): counts/amounts by paymentMethod, online included, unknown
+  // methods in 'other', so the parts always sum to the total.
+  const breakdown = useMemo(() => paymentBreakdown(sales), [sales]);
 
   /**
    * A deleted sale's stock, bottles and udhaar were restored on the server: this
@@ -443,7 +447,7 @@ const Sales: React.FC = () => {
           </div>
           <div className="relative z-10">
             <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-1">Total Sales</p>
-            <p className="text-3xl font-bold text-white">{sales.length}</p>
+            <p className="text-3xl font-bold text-white">{breakdown.totalCount}</p>
           </div>
         </div>
         <div className="metric-card-violet rounded-2xl p-6 shadow-lg shadow-violet-500/20 relative overflow-hidden group">
@@ -453,7 +457,7 @@ const Sales: React.FC = () => {
           <div className="relative z-10">
             <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-1">Total Revenue</p>
             <p className="text-3xl font-bold text-white">
-              {formatCurrency(sales.reduce((acc, s) => acc + (s.totalAmount || 0), 0))}
+              {formatCurrency(breakdown.totalAmount)}
             </p>
           </div>
         </div>
@@ -481,20 +485,7 @@ const Sales: React.FC = () => {
           <div className="relative z-10">
             <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-1">Cash Payments</p>
             <p className="text-3xl font-bold text-white">
-              {(() => {
-                const getSplit = (s: any) => {
-                  if (!s.splitAmounts) return { cash: 0, online: 0, credit: 0 };
-                  if (typeof s.splitAmounts === 'string') {
-                    try { return JSON.parse(s.splitAmounts); } catch { return { cash: 0, online: 0, credit: 0 }; }
-                  }
-                  return s.splitAmounts;
-                };
-
-                return formatCurrency(
-                  sales.filter(s => s.paymentMethod === 'cash').reduce((acc, s) => acc + (Number(s.totalAmount) || 0), 0) + 
-                  sales.filter(s => s.paymentMethod === 'split').reduce((acc, s) => acc + (Number(getSplit(s).cash) || 0), 0)
-                );
-              })()}
+              {formatCurrency(breakdown.receivedCash)}
             </p>
           </div>
         </div>
@@ -507,20 +498,7 @@ const Sales: React.FC = () => {
           <div className="relative z-10">
             <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-1">Online Payments</p>
             <p className="text-3xl font-bold text-white">
-              {(() => {
-                const getSplit = (s: any) => {
-                  if (!s.splitAmounts) return { cash: 0, online: 0, credit: 0 };
-                  if (typeof s.splitAmounts === 'string') {
-                    try { return JSON.parse(s.splitAmounts); } catch { return { cash: 0, online: 0, credit: 0 }; }
-                  }
-                  return s.splitAmounts;
-                };
-
-                return formatCurrency(
-                  sales.filter(s => s.paymentMethod === 'online').reduce((acc, s) => acc + (Number(s.totalAmount) || 0), 0) + 
-                  sales.filter(s => s.paymentMethod === 'split').reduce((acc, s) => acc + (Number(getSplit(s).online) || 0), 0)
-                );
-              })()}
+              {formatCurrency(breakdown.receivedOnline)}
             </p>
           </div>
         </div>
@@ -532,7 +510,7 @@ const Sales: React.FC = () => {
           </div>
           <div className="relative z-10">
             <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-1">Credit Sales (#)</p>
-            <p className="text-3xl font-bold text-white">{sales.filter(s => s.paymentMethod === 'credit').length}</p>
+            <p className="text-3xl font-bold text-white">{breakdown.counts.credit}</p>
           </div>
         </div>
 
@@ -544,20 +522,7 @@ const Sales: React.FC = () => {
           <div className="relative z-10">
             <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-1">Credit Payments ($)</p>
             <p className="text-3xl font-bold text-white">
-              {(() => {
-                const getSplit = (s: any) => {
-                  if (!s.splitAmounts) return { cash: 0, online: 0, credit: 0 };
-                  if (typeof s.splitAmounts === 'string') {
-                    try { return JSON.parse(s.splitAmounts); } catch { return { cash: 0, online: 0, credit: 0 }; }
-                  }
-                  return s.splitAmounts;
-                };
-
-                return formatCurrency(
-                  sales.filter(s => s.paymentMethod === 'credit').reduce((acc, s) => acc + (Number(s.totalAmount) || 0), 0) + 
-                  sales.filter(s => s.paymentMethod === 'split').reduce((acc, s) => acc + (Number(getSplit(s).credit) || 0), 0)
-                );
-              })()}
+              {formatCurrency(breakdown.creditAmount)}
             </p>
           </div>
         </div>
@@ -568,9 +533,30 @@ const Sales: React.FC = () => {
           </div>
           <div className="relative z-10">
             <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-1">Returns</p>
-            <p className="text-3xl font-bold text-white">{sales.filter(s => s.paymentMethod === 'return').length}</p>
+            <p className="text-3xl font-bold text-white">{breakdown.counts.return}</p>
           </div>
         </div>
+      </div>
+
+
+      {/* Payment breakdown — receipts by method, sums to Total Sales */}
+      <div className="glass-card px-6 py-4 text-sm text-slate-600">
+        <span className="font-bold text-slate-900">Payment breakdown (receipts):</span>{' '}
+        Total {breakdown.totalCount} = Cash {breakdown.counts.cash} + Online {breakdown.counts.online} +{' '}
+        Credit {breakdown.counts.credit} + Split {breakdown.counts.split} + Return {breakdown.counts.return} +{' '}
+        Other {breakdown.counts.other}
+        {breakdown.otherMethods.length > 0 && (
+          <span className="text-amber-600 font-semibold"> (other: {breakdown.otherMethods.join(', ')})</span>
+        )}
+        <span className="block text-xs text-slate-400 mt-1">
+          Amounts by receipt method: Cash {formatCurrency(breakdown.amounts.cash)} · Online {formatCurrency(breakdown.amounts.online)} ·{' '}
+          Credit {formatCurrency(breakdown.amounts.credit)} · Split {formatCurrency(breakdown.amounts.split)} ·{' '}
+          Return {formatCurrency(breakdown.amounts.return)} · Other {formatCurrency(breakdown.amounts.other)} ={' '}
+          {formatCurrency(breakdown.totalAmount)}. Split parts are included in the Cash / Online / Credit payment cards above.
+          {breakdown.splitUnallocated !== 0 && (
+            <span className="text-amber-600 font-semibold"> Split parts differ from receipt totals by {formatCurrency(breakdown.splitUnallocated)}.</span>
+          )}
+        </span>
       </div>
 
       {/* Filters & Search */}
