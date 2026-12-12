@@ -13,7 +13,7 @@ export type { ExchangeDirection } from './accountReconciliationCalc';
 
 export interface ReconAccount {
   id: string; name: string; type: string; balance: number;
-  accountClass: 'cash' | 'online'; shareScope: string;
+  accountClass: 'cash' | 'online'; shareScope: string; accessScope?: string | null;
   ownerShopId: string; isOwnShop: boolean;
   bankName?: string | null; accountNumber?: string | null;
 }

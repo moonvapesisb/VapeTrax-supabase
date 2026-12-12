@@ -12,6 +12,7 @@ import type {
 export type FinanceAccountType = 'shopCash' | 'primaryOnline' | 'secondaryBank';
 export type FinanceAccountClass = 'cash' | 'online' | 'otherCurrentAsset' | 'currentLiability';
 export type FinanceShareScope = 'shopOnly' | 'sharedLinked';
+export type FinanceAccessScope = 'allStaff' | 'adminOnly';
 
 export type FinanceTransactionType =
   | 'sale'
@@ -90,8 +91,13 @@ export const FINANCE_SHARE_SCOPE_LABELS: Readonly<Record<FinanceShareScope, stri
   sharedLinked: 'Shared with linked shop',
 };
 
+export const FINANCE_ACCESS_SCOPE_LABELS: Readonly<Record<FinanceAccessScope, string>> = {
+  allStaff: 'All staff',
+  adminOnly: 'Owner/Admin only',
+};
+
 type AccountClassFields = Pick<FinanceAccountRow, 'type' | 'name'> &
-  Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope'>>;
+  Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope'>>;
 
 /** Classification with fallback for rows cached before Muse SQL 9. */
 export function financeAccountClass(account: AccountClassFields): FinanceAccountClass {
@@ -183,16 +189,53 @@ export function isOverdrawn(
   return Boolean(account.isOverdrawn) || Number(account.balance) < 0;
 }
 
+/** Owner/admin-only visibility. Cached pre-SQL13 Askari/Askeri rows fail closed for cashiers. */
+export function financeAccessScope(
+  account: Pick<FinanceAccountRow, 'type' | 'name'> &
+    Partial<Pick<FinanceAccountRow, 'accessScope' | 'bankName'>>,
+): FinanceAccessScope {
+  if (account.type === 'shopCash' || account.type === 'primaryOnline') return 'allStaff';
+  const raw = String(account.accessScope || '');
+  if (raw === 'allStaff' || raw === 'adminOnly') return raw;
+  return /(askari|askeri)/i.test(`${account.name || ''} ${account.bankName || ''}`)
+    ? 'adminOnly'
+    : 'allStaff';
+}
+
+export function isAdminOnlyFinanceAccount(
+  account: Pick<FinanceAccountRow, 'type' | 'name'> &
+    Partial<Pick<FinanceAccountRow, 'accessScope' | 'bankName'>>,
+): boolean {
+  return financeAccessScope(account) === 'adminOnly';
+}
+
+/** Redact owner-account names from cashier-facing historical descriptions. */
+export function redactAdminOnlyAccountText(
+  text: string | null | undefined,
+  isAdmin: boolean,
+  adminOnlyNames: ReadonlyArray<string> = [],
+): string {
+  const value = String(text || '');
+  if (isAdmin || !value) return value;
+  let out = value;
+  for (const name of adminOnlyNames) {
+    const trimmed = name.trim();
+    if (trimmed) out = out.split(trimmed).join('Owner account');
+  }
+  return out.replace(/(askari|askeri)(?:\s+bank)?(?:\s+(?:barakahu|bhara\s+kahu|hostel\s*city|hostelcity))?/gi, 'Owner account');
+}
+
 /** Visibility rule matching server RLS: cashiers see only their shop's shopCash account. */
 export function canSeeFinanceAccount(
   account: Pick<FinanceAccountRow, 'ownerShopId' | 'type' | 'name'> &
-    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope'>>,
+    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope' | 'bankName'>>,
   shopId: string,
   isAdmin: boolean,
 ): boolean {
   if (!shopId) return false;
   if (!isAdmin) {
-    return account.ownerShopId === shopId && account.type === 'shopCash';
+    return account.ownerShopId === shopId && account.type === 'shopCash' &&
+      !isAdminOnlyFinanceAccount(account);
   }
   return account.ownerShopId === shopId ||
     (account.type === 'secondaryBank' && financeShareScope(account) === 'sharedLinked');
@@ -201,13 +244,14 @@ export function canSeeFinanceAccount(
 /** Write permission rule matching server checks (UI/Dexie guard before queueing). */
 export function canWriteFinanceAccount(
   account: Pick<FinanceAccountRow, 'ownerShopId' | 'type' | 'name' | 'isArchived'> &
-    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope'>>,
+    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope' | 'bankName'>>,
   shopId: string,
   isAdmin: boolean,
 ): boolean {
   if (!shopId || account.isArchived) return false;
   if (!isAdmin) {
-    return account.ownerShopId === shopId && account.type === 'shopCash';
+    return account.ownerShopId === shopId && account.type === 'shopCash' &&
+      !isAdminOnlyFinanceAccount(account);
   }
   return account.ownerShopId === shopId ||
     (account.type === 'secondaryBank' && financeShareScope(account) === 'sharedLinked');
@@ -216,7 +260,7 @@ export function canWriteFinanceAccount(
 /** Expenses, bill payments and payouts may only leave Cash/Online accounts. */
 export function canPayFromFinanceAccount(
   account: Pick<FinanceAccountRow, 'ownerShopId' | 'type' | 'name' | 'isArchived'> &
-    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope'>>,
+    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope' | 'bankName'>>,
   shopId: string,
   isAdmin: boolean,
 ): boolean {
@@ -686,6 +730,7 @@ export async function revertOptimisticLocalOp(
           accountNumber: rb.accountBackup.accountNumber,
           accountClass: rb.accountBackup.accountClass,
           shareScope: rb.accountBackup.shareScope,
+          accessScope: rb.accountBackup.accessScope,
           isArchived: rb.accountBackup.isArchived,
           archivedAt: rb.accountBackup.archivedAt,
         }]);
@@ -750,6 +795,7 @@ export async function reapplyOptimisticLocalOp(
           accountNumber: (op.payload.p_account_number as string | null) ?? null,
           accountClass: (op.payload.p_account_class as string | null) ?? acc.accountClass,
           shareScope: (op.payload.p_share_scope as string | null) ?? acc.shareScope,
+          accessScope: (op.payload.p_access_scope as string | null) ?? acc.accessScope,
         }]);
       }
     } else if (rb.accountBackup && op.type === 'archive_finance_account') {

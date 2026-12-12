@@ -510,6 +510,7 @@ async function runFinanceSync(shopId: string, explicitIsAdmin?: boolean): Promis
                 accountNumber: (op.payload.p_account_number as string | null) ?? null,
                 accountClass: (op.payload.p_account_class as string | null) ?? current.accountClass,
                 shareScope: (op.payload.p_share_scope as string | null) ?? current.shareScope,
+                accessScope: (op.payload.p_access_scope as string | null) ?? current.accessScope,
               });
             }
           } else if (rb.accountBackup && op.type === 'archive_finance_account') {

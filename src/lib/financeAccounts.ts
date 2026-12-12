@@ -17,12 +17,16 @@ import {
   canReverseFinanceTransaction,
   canSeeFinanceAccount,
   canWriteFinanceAccount,
+  financeAccessScope,
   financeAccountClass,
   financeDisplayBalance,
   financeShareScope,
+  FINANCE_ACCESS_SCOPE_LABELS,
   FINANCE_ACCOUNT_CLASS_LABELS,
   FINANCE_SHARE_SCOPE_LABELS,
+  isAdminOnlyFinanceAccount,
   isCashOnlineAccount,
+  redactAdminOnlyAccountText,
   computeCombinedTotal,
   deriveAccountBalance,
   FINANCE_ACCOUNT_TYPE_LABELS,
@@ -37,6 +41,7 @@ import {
   summarizeVisibleFinanceView,
   transferFundsInStore,
   type ActorMeta,
+  type FinanceAccessScope,
   type FinanceAccountClass,
   type FinanceAccountType,
   type FinanceShareScope,
@@ -55,12 +60,16 @@ export {
   canReverseFinanceTransaction,
   canSeeFinanceAccount,
   canWriteFinanceAccount,
+  financeAccessScope,
   financeAccountClass,
   financeDisplayBalance,
   financeShareScope,
+  FINANCE_ACCESS_SCOPE_LABELS,
   FINANCE_ACCOUNT_CLASS_LABELS,
   FINANCE_SHARE_SCOPE_LABELS,
+  isAdminOnlyFinanceAccount,
   isCashOnlineAccount,
+  redactAdminOnlyAccountText,
   computeCombinedTotal,
   deriveAccountBalance,
   FINANCE_ACCOUNT_TYPE_LABELS,
@@ -71,6 +80,7 @@ export {
   reconcileFinanceAccounts,
   summarizeVisibleFinanceView,
   type ActorMeta,
+  type FinanceAccessScope,
   type FinanceAccountClass,
   type FinanceAccountType,
   type FinanceShareScope,
@@ -192,6 +202,7 @@ export async function fetchLinkedShopsFinanceSummary(
             type: String(acc.type ?? 'secondaryBank'),
             accountClass: String(acc.accountClass ?? ''),
             shareScope: String(acc.shareScope ?? ''),
+            accessScope: String(acc.accessScope ?? ''),
             balance: Math.round(Number(acc.balance) || 0),
             isOverdrawn: Boolean(acc.isOverdrawn),
           })).filter((acc) => Boolean(acc.id))
@@ -224,6 +235,7 @@ export async function createSecondaryBankAccount(params: {
   openingBalance?: number;
   accountClass?: FinanceAccountClass;
   shareScope?: FinanceShareScope;
+  accessScope?: FinanceAccessScope;
   actor: ActorMeta;
 }): Promise<{ accountId: string; queueId: number }> {
   const trimmedName = params.name.trim();
@@ -240,6 +252,9 @@ export async function createSecondaryBankAccount(params: {
   const accountNumber = params.accountNumber?.trim() || null;
   const accountClass = params.accountClass ?? 'online';
   const shareScope = params.shareScope ?? 'shopOnly';
+  const accessScope = params.accessScope ?? financeAccessScope({
+    type: 'secondaryBank', name: trimmedName, bankName,
+  });
   const openingDirection = accountClass === 'currentLiability' ? 'out' : 'in';
   const openingSigned = openingDirection === 'out' ? -openAmt : openAmt;
 
@@ -251,6 +266,7 @@ export async function createSecondaryBankAccount(params: {
     type: 'secondaryBank',
     accountClass,
     shareScope,
+    accessScope,
     bankName,
     accountNumber,
     balance: openingSigned,
@@ -312,6 +328,7 @@ export async function createSecondaryBankAccount(params: {
           p_opening_tx_id: openingTxId,
           p_account_class: accountClass,
           p_share_scope: shareScope,
+          p_access_scope: accessScope,
         },
         localRollback: {
           addedAccount: { ...newAccount, balance: 0, isOverdrawn: false },
@@ -337,6 +354,7 @@ export async function updateFinanceAccountDetails(params: {
   accountNumber?: string | null;
   accountClass?: FinanceAccountClass;
   shareScope?: FinanceShareScope;
+  accessScope?: FinanceAccessScope;
 }): Promise<number> {
   const trimmedName = params.name.trim();
   if (!trimmedName) throw new Error('Account name is required.');
@@ -353,16 +371,21 @@ export async function updateFinanceAccountDetails(params: {
     }
     const currentClass = financeAccountClass(existing);
     const currentScope = financeShareScope(existing);
+    const currentAccess = financeAccessScope(existing);
     const nextClass = existing.type === 'secondaryBank'
       ? (params.accountClass ?? currentClass)
       : currentClass;
     const nextScope = existing.type === 'secondaryBank'
       ? (params.shareScope ?? currentScope)
       : 'shopOnly';
+    const nextAccess = existing.type === 'secondaryBank'
+      ? (params.accessScope ?? currentAccess)
+      : 'allStaff';
     if (existing.type !== 'secondaryBank' &&
         ((params.accountClass && params.accountClass !== currentClass) ||
-         (params.shareScope && params.shareScope !== 'shopOnly'))) {
-      throw new Error('Shop Cash and Primary Online classification and scope are fixed.');
+         (params.shareScope && params.shareScope !== 'shopOnly') ||
+         (params.accessScope && params.accessScope !== 'allStaff'))) {
+      throw new Error('Shop Cash and Primary Online classification, sharing and access are fixed.');
     }
     if (nextClass !== currentClass &&
         (nextClass === 'currentLiability' || currentClass === 'currentLiability') &&
@@ -378,6 +401,7 @@ export async function updateFinanceAccountDetails(params: {
       accountNumber,
       accountClass: nextClass,
       shareScope: nextScope,
+      accessScope: nextAccess,
       updatedAt: now,
     });
 
@@ -391,6 +415,7 @@ export async function updateFinanceAccountDetails(params: {
         p_account_number: accountNumber,
         p_account_class: nextClass,
         p_share_scope: nextScope,
+        p_access_scope: nextAccess,
       },
       localRollback: {
         accountBackup: {
@@ -400,6 +425,7 @@ export async function updateFinanceAccountDetails(params: {
           accountNumber: existing.accountNumber,
           accountClass: existing.accountClass,
           shareScope: existing.shareScope,
+          accessScope: existing.accessScope,
           isArchived: existing.isArchived,
           archivedAt: existing.archivedAt,
         },
@@ -454,6 +480,7 @@ export async function archiveFinanceAccount(params: {
           accountNumber: existing.accountNumber,
           accountClass: existing.accountClass,
           shareScope: existing.shareScope,
+          accessScope: existing.accessScope,
           isArchived: existing.isArchived,
           archivedAt: existing.archivedAt,
         },

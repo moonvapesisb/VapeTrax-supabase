@@ -1,4 +1,4 @@
-import { financeAccountClass } from './financeCore';
+import { financeAccessScope, financeAccountClass } from './financeCore';
 import { isLegacyAllowanceSale } from './customerLedger';
 
 const num = (v: unknown) => {
@@ -8,89 +8,54 @@ const num = (v: unknown) => {
 const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
 
 export interface DashboardFinanceTotals {
-  ownCash: number; otherCash: number; cashTotal: number;
-  ownOnline: number; otherOnline: number; onlineTotal: number;
-  ownCashOnline: number; otherCashOnline: number; cashOnlineTotal: number;
-  ownReceivableAccounts: number; otherReceivableAccounts: number; receivableAccountsTotal: number;
-  ownPayableAccounts: number; otherPayableAccounts: number; payableAccountsTotal: number;
+  cash: number; online: number; cashOnline: number;
+  receivableAccounts: number; payableAccounts: number;
+  // Back-compatible own-shop aliases.
+  ownCash: number; ownOnline: number; ownCashOnline: number;
+  ownReceivableAccounts: number; ownPayableAccounts: number;
 }
 
 type AccountLike = {
   id: string; ownerShopId?: string; type?: string; name?: string;
-  accountClass?: string | null; shareScope?: string | null;
+  accountClass?: string | null; shareScope?: string | null; accessScope?: string | null; bankName?: string | null;
   balance?: number; isArchived?: boolean;
 };
-type SummaryLike = {
-  shopId: string; shopCashBalance?: number; primaryOnlineBalance?: number;
-  accounts?: AccountLike[]; cashOnlineTotal?: number;
-  otherCurrentAssetTotal?: number; currentLiabilityTotal?: number;
-};
+type SummaryLike = { shopId: string; [key: string]: unknown };
 
+/**
+ * Dashboard finance totals are strictly the signed-in shop's own accounts.
+ * Linked/other-shop summaries are accepted only for call-site compatibility
+ * and deliberately ignored: a shared account owned by another shop is not
+ * this shop's money, while a shared account owned by this shop counts once.
+ * Cashier view is Shop Cash only and excludes owner/admin-only accounts even
+ * if a previous admin login left them in the local cache.
+ */
 export function computeDashboardFinanceTotals(
   accounts: ReadonlyArray<AccountLike>,
-  linkedSummaries: ReadonlyArray<SummaryLike>,
+  _linkedSummaries: ReadonlyArray<SummaryLike>,
   ownShopId: string,
+  isAdmin = true,
 ): DashboardFinanceTotals {
   const t: DashboardFinanceTotals = {
-    ownCash: 0, otherCash: 0, cashTotal: 0,
-    ownOnline: 0, otherOnline: 0, onlineTotal: 0,
-    ownCashOnline: 0, otherCashOnline: 0, cashOnlineTotal: 0,
-    ownReceivableAccounts: 0, otherReceivableAccounts: 0, receivableAccountsTotal: 0,
-    ownPayableAccounts: 0, otherPayableAccounts: 0, payableAccountsTotal: 0,
+    cash: 0, online: 0, cashOnline: 0, receivableAccounts: 0, payableAccounts: 0,
+    ownCash: 0, ownOnline: 0, ownCashOnline: 0, ownReceivableAccounts: 0, ownPayableAccounts: 0,
   };
-  const add = (side: 'own' | 'other', acc: AccountLike) => {
+  const seen = new Set<string>();
+  for (const acc of accounts) {
+    if (!acc.id || acc.isArchived || seen.has(acc.id) || acc.ownerShopId !== ownShopId) continue;
+    if (!isAdmin && (acc.type !== 'shopCash' ||
+      financeAccessScope({ type: acc.type || '', name: acc.name || '', bankName: acc.bankName, accessScope: acc.accessScope }) === 'adminOnly')) continue;
+    seen.add(acc.id);
     const bal = Math.round(num(acc.balance));
     const cls = financeAccountClass(acc as any);
-    if (cls === 'cash') t[side === 'own' ? 'ownCash' : 'otherCash'] += bal;
-    else if (cls === 'online') t[side === 'own' ? 'ownOnline' : 'otherOnline'] += bal;
-    else if (cls === 'otherCurrentAsset') t[side === 'own' ? 'ownReceivableAccounts' : 'otherReceivableAccounts'] += bal;
-    else if (cls === 'currentLiability') t[side === 'own' ? 'ownPayableAccounts' : 'otherPayableAccounts'] += Math.abs(bal);
-  };
-
-  const seen = new Set<string>();
-  const sharedOther: AccountLike[] = [];
-  for (const acc of accounts) {
-    if (!acc.id || acc.isArchived || seen.has(acc.id)) continue;
-    seen.add(acc.id);
-    if (acc.ownerShopId === ownShopId) add('own', acc);
-    else if (acc.ownerShopId) sharedOther.push(acc);
+    if (cls === 'cash') t.cash += bal;
+    else if (cls === 'online') t.online += bal;
+    else if (cls === 'otherCurrentAsset') t.receivableAccounts += bal;
+    else if (cls === 'currentLiability') t.payableAccounts += Math.abs(bal);
   }
-
-  const summarized = new Set<string>();
-  for (const summary of linkedSummaries) {
-    if (!summary.shopId || summary.shopId === ownShopId || summarized.has(summary.shopId)) continue;
-    summarized.add(summary.shopId);
-    if (summary.accounts?.length) {
-      const ids = new Set<string>();
-      for (const acc of summary.accounts) {
-        if (!acc.id || ids.has(acc.id)) continue;
-        ids.add(acc.id);
-        add('other', acc);
-      }
-    } else {
-      // Legacy summary: cash/primary are owner-attributed; add visible shared
-      // secondary accounts once. Asset/liability totals come from summary.
-      t.otherCash += Math.round(num(summary.shopCashBalance));
-      t.otherOnline += Math.round(num(summary.primaryOnlineBalance));
-      for (const acc of sharedOther.filter(a => a.ownerShopId === summary.shopId)) add('other', acc);
-      if (summary.otherCurrentAssetTotal != null) {
-        // Shared asset accounts above would double-count if also in total;
-        // legacy summaries did not expose them, so prefer explicit total.
-        t.otherReceivableAccounts = Math.round(num(summary.otherCurrentAssetTotal));
-      }
-      if (summary.currentLiabilityTotal != null) {
-        t.otherPayableAccounts = Math.abs(Math.round(num(summary.currentLiabilityTotal)));
-      }
-    }
-  }
-
-  t.cashTotal = t.ownCash + t.otherCash;
-  t.onlineTotal = t.ownOnline + t.otherOnline;
-  t.ownCashOnline = t.ownCash + t.ownOnline;
-  t.otherCashOnline = t.otherCash + t.otherOnline;
-  t.cashOnlineTotal = t.cashTotal + t.onlineTotal;
-  t.receivableAccountsTotal = t.ownReceivableAccounts + t.otherReceivableAccounts;
-  t.payableAccountsTotal = t.ownPayableAccounts + t.otherPayableAccounts;
+  t.cashOnline = t.cash + t.online;
+  t.ownCash = t.cash; t.ownOnline = t.online; t.ownCashOnline = t.cashOnline;
+  t.ownReceivableAccounts = t.receivableAccounts; t.ownPayableAccounts = t.payableAccounts;
   return t;
 }
 
@@ -220,7 +185,8 @@ export function buildDashboardTrend(
   return { buckets, totals, excludedLegacy };
 }
 
-import { getSalesCogs } from './finance';
+import { getSalesCogs, getSaleItemCogs } from './finance';
+import { parseSaleItems, saleItemLines, type SaleItemLine } from './saleItems';
 
 export interface DashboardPeriodMetrics {
   grossSale: number; returns: number; returnCount: number; totalSale: number;
@@ -296,4 +262,80 @@ export function computeDashboardPeriodMetrics(params: {
     paidExpenses, billsIncurred, totalExpense, netProfit: round2(grossProfit - totalExpense),
     cashSale, onlineSale, creditSale, excludedLegacy,
   };
+}
+
+
+export type DashboardTrendSeries = 'revenue' | 'cash' | 'online' | 'credit' | 'transactions' | 'distinctCustomers';
+export const DASHBOARD_TREND_SERIES: Array<{ key: DashboardTrendSeries; label: string }> = [
+  { key: 'revenue', label: 'Sale' },
+  { key: 'cash', label: 'Cash' },
+  { key: 'online', label: 'Online' },
+  { key: 'credit', label: 'Credit' },
+  { key: 'transactions', label: 'Transactions' },
+  { key: 'distinctCustomers', label: 'Customers' },
+];
+
+export interface DashboardSaleDetailItem extends SaleItemLine { cogs: number; profit: number }
+export interface DashboardSaleDetail {
+  id: string; bucketKey: string; date: Date; receipt: string;
+  customerId: string | null; customerName: string | null;
+  paymentMethod: string; split: { cash: number; online: number; credit: number };
+  total: number; cogs: number; profit: number; isReturn: boolean; isCredit: boolean;
+  items: DashboardSaleDetailItem[];
+}
+
+/** Receipts behind each trend bucket, using the exact trend bucket rules. */
+export function buildDashboardSaleDetails(
+  sales: ReadonlyArray<any>,
+  period: DashboardTrendPeriod,
+  products: any[] = [],
+): Map<string, DashboardSaleDetail[]> {
+  const byBucket = new Map<string, DashboardSaleDetail[]>();
+  for (const sale of sales || []) {
+    if (isLegacyAllowanceSale(sale)) continue;
+    const date = new Date(sale?.saleDate || sale?.createdAt || sale?.saleDateClient);
+    if (Number.isNaN(date.getTime())) continue;
+    const pkt = pktParts(date);
+    const bucketKey = period === 'daily' ? `h${pkt.hour}` : pkt.date;
+    const method = String(sale?.paymentMethod || '').trim().toLowerCase();
+    const isReturn = method === 'return';
+    const sign = isReturn ? -1 : 1;
+    const total = round2(sign * Math.abs(num(sale?.totalAmount)));
+    const rawItems = parseSaleItems(sale?.items);
+    const lines = saleItemLines(sale?.items);
+    let itemCogs = lines.map((_, i) => Math.abs(num(getSaleItemCogs(rawItems[i], products))));
+    const rawCogsTotal = itemCogs.reduce((a, b) => a + b, 0);
+    const storedCogs = sale?.totalCOGS != null && Number.isFinite(Number(sale.totalCOGS))
+      ? Math.abs(num(sale.totalCOGS)) : null;
+    if (storedCogs != null && lines.length) {
+      if (rawCogsTotal > 0) itemCogs = itemCogs.map(v => round2(v * storedCogs / rawCogsTotal));
+      else {
+        const lineTotalSum = lines.reduce((a, l) => a + Math.abs(l.lineTotal), 0);
+        itemCogs = lines.map(l => round2(storedCogs * (lineTotalSum ? Math.abs(l.lineTotal) / lineTotalSum : 1 / lines.length)));
+      }
+      const drift = round2(storedCogs - itemCogs.reduce((a, b) => a + b, 0));
+      if (drift && itemCogs.length) itemCogs[itemCogs.length - 1] = round2(itemCogs[itemCogs.length - 1] + drift);
+    }
+    const cogs = round2(sign * (storedCogs ?? rawCogsTotal));
+    const items = lines.map((line, i) => {
+      const lineTotal = round2(sign * Math.abs(line.lineTotal));
+      const lineCogs = round2(sign * Math.abs(itemCogs[i] || 0));
+      return { ...line, unitPrice: round2(sign * Math.abs(line.unitPrice)), lineTotal, cogs: lineCogs, profit: round2(lineTotal - lineCogs) };
+    });
+    const split = splitOf(sale);
+    const detail: DashboardSaleDetail = {
+      id: String(sale?.id || `${bucketKey}-${date.getTime()}-${total}`),
+      bucketKey, date,
+      receipt: `#${String(sale?.id || '').slice(-6).toUpperCase() || '—'}`,
+      customerId: sale?.customerId ? String(sale.customerId) : null,
+      customerName: sale?.customerName ? String(sale.customerName) : null,
+      paymentMethod: method || 'other', split, total, cogs,
+      profit: round2(total - cogs), isReturn,
+      isCredit: method === 'credit' || split.credit > 0, items,
+    };
+    const list = byBucket.get(bucketKey) || [];
+    list.push(detail); byBucket.set(bucketKey, list);
+  }
+  for (const list of byBucket.values()) list.sort((a, b) => b.date.getTime() - a.date.getTime());
+  return byBucket;
 }

@@ -12,7 +12,7 @@ import {
   syncFinanceFromCloud,
   type LocalTable,
 } from './sync';
-import { fetchLinkedShopsFinanceSummary } from './financeAccounts';
+import { fetchLinkedShopsFinanceSummary, isAdminOnlyFinanceAccount } from './financeAccounts';
 import { applyServerRows, refreshLocalBottles, refreshLocalRows, removeLocalRows } from './liveStock';
 import { freshTicket } from './freshness';
 
@@ -917,12 +917,17 @@ async function applyFinanceAccountLiveEvent(
   event: 'INSERT' | 'UPDATE' | 'DELETE',
   row: FinanceAccountRow,
   sharedBankOnly: boolean,
+  isAdmin = true,
 ): Promise<void> {
   if (event === 'DELETE') {
     if (row?.id) await db.financeAccounts.delete(String(row.id));
     return;
   }
   if (!row?.id) return;
+  if (!isAdmin && isAdminOnlyFinanceAccount(row)) {
+    await db.financeAccounts.delete(String(row.id));
+    return;
+  }
   if (sharedBankOnly && row.type !== 'secondaryBank') return;
   if (sharedBankOnly && row.shareScope && row.shareScope !== 'sharedLinked') {
     await db.financeAccounts.delete(String(row.id));
@@ -1025,7 +1030,7 @@ async function syncLinkedFinanceChannels(state: LiveState): Promise<void> {
       (payload) => {
         const evt = payload.eventType as 'INSERT' | 'UPDATE' | 'DELETE';
         const row = (evt === 'DELETE' ? payload.old : payload.new) as FinanceAccountRow;
-        void applyFinanceAccountLiveEvent(evt, row, true);
+        void applyFinanceAccountLiveEvent(evt, row, true, true);
       },
     );
     ch.on(
@@ -1054,7 +1059,7 @@ async function connectFinanceChannel(state: LiveState): Promise<void> {
     (payload) => {
       const evt = payload.eventType as 'INSERT' | 'UPDATE' | 'DELETE';
       const row = (evt === 'DELETE' ? payload.old : payload.new) as FinanceAccountRow;
-      void applyFinanceAccountLiveEvent(evt, row, false);
+      void applyFinanceAccountLiveEvent(evt, row, false, state.isAdmin ?? false);
     },
   );
   channel.on(

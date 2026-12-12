@@ -15,6 +15,7 @@ export interface LinkedShopFinanceAccountSummary {
   accountClass: string;
   shareScope: string;
   counterpartyShopId?: string | null;
+  accessScope?: string | null;
   balance: number;
   isOverdrawn: boolean;
 }
@@ -66,7 +67,7 @@ export interface FinanceLocalRollback {
   addedAccount?: FinanceAccountRow;
   accountBackup?: Pick<
     FinanceAccountRow,
-    'id' | 'name' | 'bankName' | 'accountNumber' | 'accountClass' | 'shareScope' | 'isArchived' | 'archivedAt'
+    'id' | 'name' | 'bankName' | 'accountNumber' | 'accountClass' | 'shareScope' | 'accessScope' | 'isArchived' | 'archivedAt'
   >;
   addedExpenseId?: string;
   expenseBackup?: ExpenseRow;
