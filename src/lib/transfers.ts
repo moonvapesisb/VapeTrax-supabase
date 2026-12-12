@@ -34,6 +34,12 @@ export interface PreviewLine {
   toPricePerMl?: number | null;
   newSellingPrice?: number | null;
   newPricePerMl?: number | null;
+  quantity?: number | null;
+  lastPurchasePrice?: number | null;
+  priceDate?: string | null;
+  priceSource?: string | null;
+  priceSourceId?: string | null;
+  transferValue?: number | null;
   /** Why this line cannot be sent as it is. */
   problem?: string | null;
 }
@@ -41,6 +47,13 @@ export interface PreviewLine {
 export interface TransferPreview {
   toShopId: string;
   toShopName: string;
+  fromShopName?: string;
+  receivableAccountName?: string;
+  payableAccountName?: string;
+  totalValue?: number;
+  postedTotal?: number;
+  roundingDifference?: number;
+  missingLastPurchasePrice?: string[];
   lines: PreviewLine[];
 }
 
@@ -60,6 +73,11 @@ export interface TransferLine {
   mlPerUnit: number | null;
   stockMoved: number;
   costPerUnit: number | null;
+  lastPurchasePrice?: number | null;
+  transferValue?: number | null;
+  priceSource?: string | null;
+  priceDate?: string | null;
+  priceSourceId?: string | null;
   createdProduct: boolean;
   matchedBy: MatchKind | null;
   bottlesMoved: number;
@@ -68,9 +86,19 @@ export interface TransferLine {
 
 export interface TransferResult {
   /** 'duplicate': this transfer id was already applied earlier (a retry). */
-  status: 'completed' | 'duplicate';
+  status: 'completed' | 'duplicate' | 'reversed';
+  transferStatus?: string;
   transferId: string;
-  toShopName: string | null;
+  toShopName?: string | null;
+  totalValue?: number | null;
+  postedTotal?: number | null;
+  roundingDifference?: number | null;
+  receivableAccountId?: string | null;
+  payableAccountId?: string | null;
+  receivableAccountName?: string | null;
+  payableAccountName?: string | null;
+          receivableBalanceAfter?: number | null;
+          payableBalanceAfter?: number | null;
   lines: TransferLine[];
 }
 
@@ -87,6 +115,18 @@ export interface StockTransfer {
   note: string | null;
   status: string;
   lineCount: number;
+  totalValue?: number | null;
+  postedTotal?: number | null;
+  roundingDifference?: number | null;
+  receivableAccountId?: string | null;
+  payableAccountId?: string | null;
+  receivableAccountName?: string | null;
+  payableAccountName?: string | null;
+          receivableBalanceAfter?: number | null;
+          payableBalanceAfter?: number | null;
+  reversedAt?: string | null;
+  reversedByName?: string | null;
+  reversalReason?: string | null;
 }
 
 export interface StockTransferItem {
@@ -100,6 +140,11 @@ export interface StockTransferItem {
   mlPerUnit: number | null;
   stockMoved: number;
   costPerUnit: number | null;
+  lastPurchasePrice?: number | null;
+  transferValue?: number | null;
+  priceSource?: string | null;
+  priceDate?: string | null;
+  priceSourceId?: string | null;
   createdProduct: boolean;
   matchedBy: MatchKind | null;
   bottlesMoved: number;
@@ -264,8 +309,8 @@ export const listLinkedShops = async (): Promise<LinkedShop[]> => {
 };
 
 /** What the transfer would do at the other shop (match, its stock and prices). Changes nothing. */
-export const previewTransfer = (toShopId: string, productIds: string[]) =>
-  callRpc<TransferPreview>('preview_transfer', { p_to_shop: toShopId, p_product_ids: productIds });
+export const previewTransfer = (toShopId: string, items: TransferItemInput[]) =>
+  callRpc<TransferPreview>('preview_transfer_v2', { p_to_shop: toShopId, p_items: items });
 
 /** Moves the stock in one server transaction. Throws TransferError when refused or unconfirmed. */
 export const transferStock = async (params: {
@@ -280,13 +325,25 @@ export const transferStock = async (params: {
     p_items: params.items,
     p_note: params.note?.trim() || null,
   }, TRANSFER_TIMEOUT_MS);
-  if (!res || (res.status !== 'completed' && res.status !== 'duplicate') || !res.transferId) {
+  if (!res || (res.status !== 'completed' && res.status !== 'duplicate' && res.status !== 'reversed') || !res.transferId) {
     throw new TransferError('The server answer could not be read. Check History before trying again.', undefined, true);
   }
   return res;
 };
 
 /** This shop's transfers, sent and received, newest first. */
+/** Admin of either shop. Reverses stock, bottles, cost and receivable/payable, or blocks with a named reason. */
+export const reverseStockTransfer = async (transferId: string, reason?: string): Promise<TransferResult> => {
+  const res = await callRpc<TransferResult>('reverse_stock_transfer', {
+    p_transfer_id: transferId,
+    p_reason: reason?.trim() || null,
+  }, TRANSFER_TIMEOUT_MS);
+  if (!res || !res.transferId || (res.status !== 'reversed' && res.status !== 'duplicate')) {
+    throw new TransferError('The server answer could not be read. Check History before trying again.', undefined, true);
+  }
+  return res;
+};
+
 export const listTransfers = async (shopId: string, limit = 100): Promise<StockTransfer[]> => {
   const res = await withTimeout(signal => supabase
     .from('stock_transfers')

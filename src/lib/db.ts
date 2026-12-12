@@ -14,6 +14,7 @@ export interface LinkedShopFinanceAccountSummary {
   type: string;
   accountClass: string;
   shareScope: string;
+  counterpartyShopId?: string | null;
   balance: number;
   isOverdrawn: boolean;
 }
