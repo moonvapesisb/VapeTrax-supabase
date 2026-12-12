@@ -106,6 +106,7 @@ export function summarizeCustomer(
 
 // ------------------------------------------------------------- allowance
 export type CoilBenefitType = 'free' | 'discounted' | 'none';
+export type OveruseChargeMode = 'sale_price' | 'custom';
 
 export interface AllowanceProfile {
   id: string; shopId: string; customerId: string; employeeName: string;
@@ -120,6 +121,12 @@ export interface AllowanceProfile {
   isActive: boolean; notes: string | null;
   /** warn_record (default): record overuse as amount owed. block: refuse. */
   overuseMode?: 'warn_record' | 'block';
+  /** sale_price (default) or admin-customized overuse amount/rate. */
+  overuseChargeMode?: OveruseChargeMode;
+  /** Custom charge for over ml, Rs/ml. Used only in custom mode. */
+  customOverMlRate?: number | null;
+  /** Custom charge for each over coil, Rs/coil. Used only in custom mode. */
+  customOverCoilAmount?: number | null;
 }
 
 export interface ManualUsage {
@@ -131,6 +138,12 @@ export interface ManualUsage {
   productName: string | null;
   stockDeducted?: boolean;
   amountPayable: number;
+  /** Stored backend charge breakdown (Muse SQL 12); absent on old rows. */
+  withinQuantity?: number | null;
+  overQuantity?: number | null;
+  chargeRate?: number | null;
+  benefitCharge?: number | null;
+  overCharge?: number | null;
   /** Non-cash Employee Allowance expense at cost (0 if cost missing). */
   allowanceExpenseAmount?: number;
   costMissing?: boolean;
@@ -196,7 +209,15 @@ export interface AllowanceEntry {
   ml: number; coils: number;
   /** ml/coils counted inside the monthly allowance on this entry. */
   mlWithin: number; coilsWithin: number;
-  amountPayable: number; // Talha coil 500 / manual amount / overuse value
+  /** Chronological over-allowance portion of this entry. */
+  mlOver: number; coilsOver: number;
+  /** Rs/ml for over ml, or Rs/coil for over coils (0 when none). */
+  chargeRate: number;
+  /** Employee charge for benefit portion (e.g. Talha coil Rs 500). */
+  benefitCharge: number;
+  /** Employee charge for over-allowance portion only. */
+  overCharge: number;
+  amountPayable: number; // benefitCharge + overCharge
   allowanceExpenseAmount: number; // non-cash expense at cost (manual entries)
   costMissing: boolean;
   manualUsageId: string | null;
@@ -210,8 +231,12 @@ export interface AllowanceMonth {
   /** Value of over-allowance ml at actual receipt prices (still owed). */
   mlOverValue: number;
   coilsUsed: number; coilLimit: number; coilsRemaining: number; coilsOver: number;
-  coilPayable: number; // benefit coils taken x coilPrice (+ manual amounts)
-  totalPayable: number; // coilPayable + mlOverValue + manual ml amounts
+  coilPayable: number; // benefit coil charge + over-coil charge
+  coilBenefitCharge: number;
+  coilOverCharge: number;
+  /** Total employee charge generated this month (benefit + overuse). */
+  totalCharge: number;
+  totalPayable: number; // same as totalCharge; kept for existing callers
   allowanceExpenseTotal: number; // non-cash Employee Allowance expense at cost
   costMissingCount: number;
   entries: AllowanceEntry[]; // chronological
@@ -231,8 +256,12 @@ export function computeAllowanceMonth(
   monthKey: string,
   productCategoryById?: Map<string, string>,
 ): AllowanceMonth {
-  type Raw = Omit<AllowanceEntry, 'mlWithin' | 'coilsWithin' | 'amountPayable'> & {
-    mlValuePerMl: number; manualAmount: number;
+  type Raw = Omit<AllowanceEntry,
+    'mlWithin' | 'coilsWithin' | 'mlOver' | 'coilsOver' | 'chargeRate' |
+    'benefitCharge' | 'overCharge' | 'amountPayable'> & {
+    mlValuePerMl: number; coilValuePerCoil: number; manualAmount: number;
+    storedBenefitCharge: number | null; storedOverCharge: number | null;
+    storedChargeRate: number | null;
   };
   const raw: Raw[] = [];
   for (const s of sales || []) {
@@ -247,12 +276,17 @@ export function computeAllowanceMonth(
     // Receipt price per ml from the ml lines only (refill Rs/ml or bottle).
     const mlLines = items.filter(i => (i.ml || 0) > 0);
     const mlValue = mlLines.reduce((a, i) => a + i.lineTotal, 0);
+    const coilLines = items.filter(i => isCoilLine(i, productCategoryById));
+    const coilValue = coilLines.reduce((a, i) => a + i.lineTotal, 0);
     raw.push({
       id: `sale:${s.id}`, date, dayKey: pktDayKey(date), source: 'receipt',
       label: `Receipt #${String(s.id || '').slice(-6).toUpperCase()}`,
       items, ml, coils, manualUsageId: null,
       allowanceExpenseAmount: 0, costMissing: false,
-      mlValuePerMl: ml > 0 ? mlValue / ml : 0, manualAmount: 0,
+      mlValuePerMl: ml > 0 ? mlValue / ml : 0,
+      coilValuePerCoil: coils > 0 ? coilValue / coils : 0,
+      manualAmount: 0, storedBenefitCharge: null, storedOverCharge: null,
+      storedChargeRate: null,
     });
   }
   for (const u of manualUsage || []) {
@@ -268,8 +302,11 @@ export function computeAllowanceMonth(
       costMissing: !!u.costMissing,
       ml: u.kind === 'ml' ? num(u.quantity) : 0,
       coils: u.kind === 'coil' ? num(u.quantity) : 0,
-      manualUsageId: String(u.id), mlValuePerMl: 0,
+      manualUsageId: String(u.id), mlValuePerMl: 0, coilValuePerCoil: 0,
       manualAmount: num(u.amountPayable),
+      storedBenefitCharge: u.benefitCharge == null ? null : num(u.benefitCharge),
+      storedOverCharge: u.overCharge == null ? null : num(u.overCharge),
+      storedChargeRate: u.chargeRate == null ? null : num(u.chargeRate),
     });
   }
   raw.sort((a, b) => a.date.getTime() - b.date.getTime());
@@ -277,31 +314,70 @@ export function computeAllowanceMonth(
   const mlAllowance = num(profile.monthlyMlAllowance);
   const coilLimit = profile.coilBenefitType === 'none' ? 0 : num(profile.coilMonthlyLimit);
   let mlSoFar = 0, coilsSoFar = 0;
-  let mlWithinValue = 0, mlOverValue = 0, coilPayable = 0, manualMlPayable = 0;
+  let mlWithinValue = 0, mlOverValue = 0;
+  let coilBenefitCharge = 0, coilOverCharge = 0;
   const entries: AllowanceEntry[] = raw.map(r => {
     const mlWithin = round2(Math.max(0, Math.min(r.ml, mlAllowance - mlSoFar)));
     const mlOverHere = round2(r.ml - mlWithin);
     const coilsWithin = Math.max(0, Math.min(r.coils, coilLimit - coilsSoFar));
+    const coilsOverHere = Math.max(0, r.coils - coilsWithin);
     mlSoFar = round2(mlSoFar + r.ml);
     coilsSoFar += r.coils;
     mlWithinValue = round2(mlWithinValue + mlWithin * r.mlValuePerMl);
-    const overValueHere = round2(mlOverHere * r.mlValuePerMl);
-    mlOverValue = round2(mlOverValue + overValueHere);
-    // Benefit coils: free = 0, discounted = coilPrice each (Talha 500).
-    // Manual entries carry their own amount (admin entered it).
-    let payableHere = overValueHere;
+
+    // Chronological charge allocation. Benefit coil: employee pays
+    // coilPrice (Sabtain 0, Talha 500). Overuse defaults to sale price
+    // (receipt/product rate here; backend stored rate for manual/code
+    // usage), or the admin-customized Rs/ml and Rs/coil in custom mode.
+    // Manual rows from Muse SQL 12/14 carry the exact stored breakdown;
+    // older rows derive it from backend amountPayable without double-counting.
+    const customCharge = profile.overuseChargeMode !== 'sale_price';
+    const receiptMlRate = customCharge
+      ? Math.max(0, profile.customOverMlRate == null ? 90 : num(profile.customOverMlRate)) : r.mlValuePerMl;
+    const receiptCoilRate = customCharge
+      ? (profile.customOverCoilAmount == null ? r.coilValuePerCoil : Math.max(0, num(profile.customOverCoilAmount))) : r.coilValuePerCoil;
+    let benefitCharge = round2(coilsWithin * num(profile.coilPrice));
+    let overCharge = round2(
+      mlOverHere * receiptMlRate + coilsOverHere * receiptCoilRate);
+    let chargeRate = mlOverHere > 0 ? round2(receiptMlRate)
+      : coilsOverHere > 0 ? round2(receiptCoilRate) : 0;
     if (r.source === 'manual') {
-      payableHere = round2(payableHere + r.manualAmount);
-      if (r.ml > 0) manualMlPayable = round2(manualMlPayable + r.manualAmount);
-      else coilPayable = round2(coilPayable + r.manualAmount);
-    } else if (coilsWithin > 0) {
-      const coilAmt = round2(coilsWithin * num(profile.coilPrice));
-      coilPayable = round2(coilPayable + coilAmt);
-      payableHere = round2(payableHere + coilAmt);
+      if (r.storedBenefitCharge != null || r.storedOverCharge != null) {
+        benefitCharge = round2(r.storedBenefitCharge ?? 0);
+        overCharge = round2(r.storedOverCharge ?? 0);
+        chargeRate = round2(r.storedChargeRate ?? (
+          mlOverHere > 0 ? overCharge / mlOverHere
+            : coilsOverHere > 0 ? overCharge / coilsOverHere : 0));
+      } else {
+        benefitCharge = round2(Math.min(r.manualAmount, benefitCharge));
+        overCharge = round2(Math.max(0, r.manualAmount - benefitCharge));
+        chargeRate = mlOverHere > 0 ? round2(overCharge / mlOverHere)
+          : coilsOverHere > 0 ? round2(overCharge / coilsOverHere) : 0;
+      }
     }
-    const { mlValuePerMl: _v, manualAmount: _m, ...entry } = r;
-    return { ...entry, mlWithin, coilsWithin, amountPayable: payableHere };
+    const mlOverChargeHere = r.source === 'manual'
+      ? (r.ml > 0 ? overCharge : 0)
+      : round2(mlOverHere * receiptMlRate);
+    const coilOverChargeHere = r.source === 'manual'
+      ? (r.coils > 0 ? overCharge : 0)
+      : round2(coilsOverHere * receiptCoilRate);
+    mlOverValue = round2(mlOverValue + mlOverChargeHere);
+    coilBenefitCharge = round2(coilBenefitCharge + benefitCharge);
+    coilOverCharge = round2(coilOverCharge + coilOverChargeHere);
+    const {
+      mlValuePerMl: _v, coilValuePerCoil: _c, manualAmount: _m,
+      storedBenefitCharge: _sb, storedOverCharge: _so, storedChargeRate: _sr,
+      ...entry
+    } = r;
+    return {
+      ...entry, mlWithin, coilsWithin,
+      mlOver: mlOverHere, coilsOver: coilsOverHere,
+      chargeRate, benefitCharge, overCharge,
+      amountPayable: round2(benefitCharge + overCharge),
+    };
   });
+  const coilPayable = round2(coilBenefitCharge + coilOverCharge);
+  const totalCharge = round2(entries.reduce((a, e) => a + e.amountPayable, 0));
 
   return {
     monthKey,
@@ -312,10 +388,10 @@ export function computeAllowanceMonth(
     coilsUsed: coilsSoFar, coilLimit,
     coilsRemaining: Math.max(0, coilLimit - coilsSoFar),
     coilsOver: Math.max(0, coilsSoFar - coilLimit),
-    coilPayable,
+    coilPayable, coilBenefitCharge, coilOverCharge,
     allowanceExpenseTotal: round2(entries.reduce((a, e) => a + e.allowanceExpenseAmount, 0)),
     costMissingCount: entries.filter(e => e.costMissing).length,
-    totalPayable: round2(coilPayable + mlOverValue + manualMlPayable),
+    totalCharge, totalPayable: totalCharge,
     entries,
   };
 }

@@ -62,7 +62,7 @@ export async function fetchProductCategories(shopId: string): Promise<Map<string
 export async function fetchAllowanceProfiles(shopId: string): Promise<AllowanceProfile[]> {
   // Explicit columns: employeeCodeHash is never selected to the client.
   const { data, error } = await (supabase as any).from('employee_allowances')
-    .select('id,shopId,customerId,employeeName,employeeKey,codeSetAt,monthlyMlAllowance,coilBenefitType,coilMonthlyLimit,coilPrice,isActive,overuseMode,notes')
+    .select('id,shopId,customerId,employeeName,employeeKey,codeSetAt,monthlyMlAllowance,coilBenefitType,coilMonthlyLimit,coilPrice,isActive,overuseMode,overuseChargeMode,customOverMlRate,customOverCoilAmount,notes')
     .eq('shopId', shopId).order('employeeName');
   if (error) throw error;
   return (data ?? []).map((r: any) => ({
@@ -73,7 +73,11 @@ export async function fetchAllowanceProfiles(shopId: string): Promise<AllowanceP
     coilBenefitType: r.coilBenefitType,
     coilMonthlyLimit: Number(r.coilMonthlyLimit),
     coilPrice: Number(r.coilPrice),
-    isActive: !!r.isActive, overuseMode: r.overuseMode || 'warn_record', notes: r.notes ?? null,
+    isActive: !!r.isActive, overuseMode: r.overuseMode || 'warn_record',
+    overuseChargeMode: r.overuseChargeMode === 'sale_price' ? 'sale_price' : 'custom',
+    customOverMlRate: r.customOverMlRate == null ? 90 : Number(r.customOverMlRate),
+    customOverCoilAmount: r.customOverCoilAmount == null ? null : Number(r.customOverCoilAmount),
+    notes: r.notes ?? null,
   }));
 }
 
@@ -87,6 +91,11 @@ export async function fetchManualUsage(shopId: string): Promise<ManualUsage[]> {
     quantity: Number(r.quantity), productId: r.productId ?? null,
     productName: r.productName ?? null, stockDeducted: !!r.stockDeducted,
     amountPayable: Number(r.amountPayable), note: r.note ?? null,
+    withinQuantity: r.withinQuantity == null ? null : Number(r.withinQuantity),
+    overQuantity: r.overQuantity == null ? null : Number(r.overQuantity),
+    chargeRate: r.chargeRate == null ? null : Number(r.chargeRate),
+    benefitCharge: r.benefitCharge == null ? null : Number(r.benefitCharge),
+    overCharge: r.overCharge == null ? null : Number(r.overCharge),
     allowanceExpenseAmount: Number(r.allowanceExpenseAmount ?? 0),
     costMissing: !!r.costMissing,
   }));
@@ -96,6 +105,8 @@ export const upsertAllowanceProfile = (p: {
   id?: string | null; shopId: string; customerId: string; employeeName: string;
   monthlyMlAllowance: number; coilBenefitType: string; coilMonthlyLimit: number;
   employeeKey?: string; overuseMode?: string;
+  overuseChargeMode?: string;
+  customOverMlRate?: number | null; customOverCoilAmount?: number | null;
   coilPrice: number; isActive: boolean; notes?: string;
 }) => rpc('upsert_employee_allowance', {
   p_id: p.id || newId(), p_shop_id: p.shopId, p_customer_id: p.customerId,
@@ -106,6 +117,9 @@ export const upsertAllowanceProfile = (p: {
   p_coil_price: p.coilPrice, p_is_active: p.isActive,
   p_notes: p.notes || null, p_employee_key: p.employeeKey || null,
   p_overuse_mode: p.overuseMode || 'warn_record',
+  p_overuse_charge_mode: p.overuseChargeMode || 'custom',
+  p_custom_over_ml_rate: p.customOverMlRate ?? 90,
+  p_custom_over_coil_amount: p.customOverCoilAmount ?? null,
 });
 
 export const deleteAllowanceProfile = (shopId: string, allowanceId: string) =>
@@ -149,10 +163,12 @@ export interface AllowanceProduct {
   /** Coil weighted-average cost maintained by inventory purchases. */
   costPrice: number | null;
   unitCostPerMl: number | null;
+  /** Actual refill charge rate for over-allowance ml. */
+  pricePerMl: number | null;
 }
 export async function fetchAllowanceProducts(shopId: string): Promise<AllowanceProduct[]> {
   return fetchAllPages((from, to) => (supabase as any).from('products')
-    .select('id,name,category,stockQuantity,sellingPrice,costPrice,unitCostPerMl')
+    .select('id,name,category,stockQuantity,sellingPrice,costPrice,unitCostPerMl,pricePerMl')
     .eq('shopId', shopId).in('category', ['e-liquid', 'coil', 'coils'])
     .order('name').range(from, to));
 }
@@ -160,6 +176,8 @@ export async function fetchAllowanceProducts(shopId: string): Promise<AllowanceP
 export interface CombinedShopAllowance {
   shopId: string; shopName: string | null; isThisShop: boolean;
   profile: AllowanceProfile & { codeSet: boolean };
+  /** This shop customer credit outstanding (all credit, not allowance-only). */
+  creditBalance: number | null;
   manualUsage: ManualUsage[];
   sales: any[];
 }
@@ -173,6 +191,7 @@ export async function fetchCombinedAllowance(
   });
   return (data?.shops ?? []).map((sh: any) => ({
     shopId: sh.shopId, shopName: sh.shopName ?? null, isThisShop: !!sh.isThisShop,
+    creditBalance: sh.creditBalance == null ? null : Number(sh.creditBalance),
     profile: {
       id: sh.profile.id, shopId: sh.shopId, customerId: sh.profile.customerId,
       employeeName: sh.profile.employeeName, employeeKey: sh.profile.employeeKey,
@@ -181,7 +200,13 @@ export async function fetchCombinedAllowance(
       coilBenefitType: sh.profile.coilBenefitType,
       coilMonthlyLimit: Number(sh.profile.coilMonthlyLimit),
       coilPrice: Number(sh.profile.coilPrice),
-      isActive: !!sh.profile.isActive, overuseMode: sh.profile.overuseMode || 'warn_record', notes: null,
+      isActive: !!sh.profile.isActive, overuseMode: sh.profile.overuseMode || 'warn_record',
+      overuseChargeMode: sh.profile.overuseChargeMode === 'sale_price' ? 'sale_price' : 'custom',
+      customOverMlRate: sh.profile.customOverMlRate == null
+        ? 90 : Number(sh.profile.customOverMlRate),
+      customOverCoilAmount: sh.profile.customOverCoilAmount == null
+        ? null : Number(sh.profile.customOverCoilAmount),
+      notes: null,
     },
     manualUsage: (sh.manualUsage ?? []).map((u: any) => ({
       id: u.id, allowanceId: u.allowanceId, customerId: u.customerId,
@@ -189,6 +214,11 @@ export async function fetchCombinedAllowance(
       quantity: Number(u.quantity), productId: u.productId ?? null,
       productName: u.productName ?? null, stockDeducted: !!u.stockDeducted,
       amountPayable: Number(u.amountPayable), note: u.note ?? null,
+      withinQuantity: u.withinQuantity == null ? null : Number(u.withinQuantity),
+      overQuantity: u.overQuantity == null ? null : Number(u.overQuantity),
+      chargeRate: u.chargeRate == null ? null : Number(u.chargeRate),
+      benefitCharge: u.benefitCharge == null ? null : Number(u.benefitCharge),
+      overCharge: u.overCharge == null ? null : Number(u.overCharge),
       allowanceExpenseAmount: Number(u.allowanceExpenseAmount ?? 0),
       costMissing: !!u.costMissing,
     })),
