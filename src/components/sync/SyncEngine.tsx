@@ -278,6 +278,7 @@ const executeItemRpc = (item: SyncOperation) => {
           p_amount: numVal(p.p_amount),
           p_expense_date: str(p.p_expense_date),
           p_account_id: str(p.p_account_id),
+          p_vendor_id: optStr(p.p_vendor_id),
         });
       case 'update_expense':
         return supabase.rpc('update_expense', {
