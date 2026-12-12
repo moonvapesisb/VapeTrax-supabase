@@ -908,10 +908,47 @@ export type Database = {
         }
         Returns: Json
       }
+      delete_bill: {
+        Args: {
+          p_bill_id: string
+          p_shop_id: string
+        }
+        Returns: Json
+      }
       delete_expense: {
         Args: {
           p_expense_id: string
           p_rev_tx_id?: string | null
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      delete_recurring_bill: {
+        Args: {
+          p_id: string
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      delete_vendor: {
+        Args: {
+          p_id: string
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      reverse_bill_payment: {
+        Args: {
+          p_payment_id: string
+          p_rev_tx_id?: string | null
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      set_recurring_bill_active: {
+        Args: {
+          p_id: string
+          p_is_active: boolean
           p_shop_id: string
         }
         Returns: Json
