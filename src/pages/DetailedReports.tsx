@@ -1,4 +1,4 @@
-﻿import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { 
   FileText, 
   Download, 
@@ -15,25 +15,24 @@ import { useDateRangeRows, DateRangeQuery } from '../hooks/useDashboardAggregati
 import { useData } from '../contexts/DataContext';
 import { formatCurrency, cn } from '../lib/utils';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
-import { format, startOfDay, endOfDay, isWithinInterval, subDays } from 'date-fns';
+import { format, isWithinInterval, subDays } from 'date-fns';
 import { useAuth } from '../contexts/AuthContext';
 import * as XLSX from 'xlsx';
 import { toDisplayDate } from '../lib/dates';
-import { getSalesCogs } from '../lib/finance';
 import { VendorLedger } from '../components/reports/VendorLedger';
 import { DeadLevelReport } from '../components/reports/DeadLevelReport';
 import { CustomerLedger } from '../components/reports/CustomerLedger';
+import { ProfitLossReport } from '../components/reports/ProfitLossReport';
+import { pakistanMonthRange, type ProfitLossStatementLine } from '../lib/profitLoss';
 
 // Reports read exactly the chosen dates, page by page, with no fixed window.
 // saleDate is set on every sale; saleDateClient is Firestore JSON on old rows.
 const REPORT_SALES: DateRangeQuery = { table: 'sales', dateColumn: 'saleDate' };
 const REPORT_EXPENSES: DateRangeQuery = { table: 'expenses', dateColumn: 'expenseDate' };
 
-/** 'yyyy-MM-dd' from a date input, read as a local calendar day. */
-const localDay = (value: string): Date => {
-  const [y, m, d] = value.split('-').map(Number);
-  return y && m && d ? new Date(y, m - 1, d) : new Date(value);
-};
+/** Shop calendar days are Pakistan days, whatever the device timezone. */
+const pakistanDayStart = (value: string): Date => new Date(`${value}T00:00:00+05:00`);
+const pakistanDayEnd = (value: string): Date => new Date(`${value}T23:59:59.999+05:00`);
 
 interface GeneratedRange { startStr: string; endStr: string; start: Date; end: Date }
 
@@ -41,8 +40,9 @@ const DetailedReports: React.FC = () => {
   const { shopId, userRole } = useAuth();
   // Products come from the device copy (complete since step 0.5); they are only
   // needed to cost old sales that have no totalCOGS.
-  const { products } = useData();
+  const { products, customers } = useData();
   const [generated, setGenerated] = useState<GeneratedRange | null>(null);
+  const [generatedNonce, setGeneratedNonce] = useState(0);
   const hasSearched = generated !== null;
 
   const { rows: sales, loading: salesLoading, error: salesError, refetch: refetchSales } =
@@ -52,14 +52,20 @@ const DetailedReports: React.FC = () => {
   const loadError = salesError || expensesError;
 
   const [reportType, setReportType] = useState('sales');
+  const [profitLossExportLines, setProfitLossExportLines] = useState<ProfitLossStatementLine[] | null>(null);
+  const handleProfitLossExportLines = useCallback((lines: ProfitLossStatementLine[] | null) => {
+    setProfitLossExportLines(lines);
+  }, []);
   const [dateRange, setDateRange] = useState({
     start: format(subDays(new Date(), 30), 'yyyy-MM-dd'),
     end: format(new Date(), 'yyyy-MM-dd')
   });
 
   const handleGenerate = () => {
-    const start = startOfDay(localDay(dateRange.start));
-    const end = endOfDay(localDay(dateRange.end));
+    setProfitLossExportLines(null);
+    setGeneratedNonce(n => n + 1);
+    const start = pakistanDayStart(dateRange.start);
+    const end = pakistanDayEnd(dateRange.end);
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) return;
     if (generated && generated.startStr === dateRange.start && generated.endStr === dateRange.end) {
       refetchSales();
@@ -68,6 +74,35 @@ const DetailedReports: React.FC = () => {
     }
     setGenerated({ startStr: dateRange.start, endStr: dateRange.end, start, end });
   };
+
+  const applyMonthPreset = (offset: number) => {
+    const range = pakistanMonthRange(offset);
+    setProfitLossExportLines(null);
+    setGeneratedNonce(n => n + 1);
+    setDateRange({ start: range.startDate, end: range.endDate });
+    setGenerated({
+      startStr: range.startDate,
+      endStr: range.endDate,
+      start: pakistanDayStart(range.startDate),
+      end: pakistanDayEnd(range.endDate),
+    });
+  };
+
+  const profitLossSales = useMemo(() => {
+    if (!generated) return [];
+    return sales.filter(sale => {
+      const d = toDisplayDate(sale.saleDate, sale.saleDateClient);
+      return !!d && isWithinInterval(d, { start: generated.start, end: generated.end });
+    });
+  }, [sales, generated]);
+
+  const profitLossExpenses = useMemo(() => {
+    if (!generated) return [];
+    return expenses.filter(expense => {
+      const d = toDisplayDate(expense.expenseDate, expense.createdAtClient);
+      return !!d && isWithinInterval(d, { start: generated.start, end: generated.end });
+    });
+  }, [expenses, generated]);
 
   const filteredData = useMemo(() => {
     if (!generated) return [];
@@ -85,6 +120,14 @@ const DetailedReports: React.FC = () => {
   }, [sales, expenses, reportType, generated]);
 
   const exportToExcel = () => {
+    if (reportType === 'profit & loss') {
+      if (!profitLossExportLines) return;
+      const ws = XLSX.utils.json_to_sheet(profitLossExportLines);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Profit & Loss');
+      XLSX.writeFile(wb, `VapeTrax_Profit_and_Loss_${generated?.startStr ?? dateRange.start}_to_${generated?.endStr ?? dateRange.end}.xlsx`);
+      return;
+    }
     const ws = XLSX.utils.json_to_sheet(filteredData.map(item => ({
       ID: item.id,
       Date: format(toDisplayDate(item.saleDate || item.expenseDate, item.saleDateClient || item.createdAtClient) || new Date(), 'yyyy-MM-dd'),
@@ -113,14 +156,15 @@ const DetailedReports: React.FC = () => {
           </div>
         </div>
         <div className="flex items-center gap-3">
-          <button 
+          <button
             onClick={exportToExcel}
-            className="flex items-center gap-2 px-5 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 font-bold text-xs uppercase tracking-widest rounded-xl transition-all shadow-sm"
+            disabled={reportType === 'profit & loss' && !profitLossExportLines}
+            className="flex items-center gap-2 px-5 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 font-bold text-xs uppercase tracking-widest rounded-xl transition-all shadow-sm disabled:opacity-40"
           >
             <Download size={18} />
             Export Excel
           </button>
-          <button className="flex items-center gap-2 px-5 py-2.5 bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs uppercase tracking-widest rounded-xl shadow-lg shadow-violet-600/20 transition-all active:scale-[0.98]">
+          <button onClick={() => window.print()} className="flex items-center gap-2 px-5 py-2.5 bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs uppercase tracking-widest rounded-xl shadow-lg shadow-violet-600/20 transition-all active:scale-[0.98]">
             <Printer size={18} />
             Print PDF
           </button>
@@ -132,7 +176,7 @@ const DetailedReports: React.FC = () => {
         <div className="flex-1 space-y-3">
           <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Report Type</label>
           <div className="flex flex-wrap bg-slate-50 border border-slate-100 rounded-xl p-1">
-            {['profit', 'sales', 'expenses', 'vendor ledger', 'customer ledger', 'stock / dead level'].map((type) => (
+            {['profit & loss', 'sales', 'expenses', 'vendor ledger', 'customer ledger', 'stock / dead level'].map((type) => (
               <button
                 key={type}
                 onClick={() => setReportType(type)}
@@ -175,12 +219,37 @@ const DetailedReports: React.FC = () => {
               Generate
             </button>
           </div>
+          {reportType === 'profit & loss' && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Month-end:</span>
+              <button onClick={() => applyMonthPreset(0)} className="px-3 py-1.5 rounded-lg bg-violet-50 text-violet-700 text-xs font-bold hover:bg-violet-100">
+                This Month
+              </button>
+              <button onClick={() => applyMonthPreset(-1)} className="px-3 py-1.5 rounded-lg bg-violet-50 text-violet-700 text-xs font-bold hover:bg-violet-100">
+                Last Month
+              </button>
+              <span className="text-[11px] text-slate-400">Pakistan calendar month, or choose custom dates and Generate.</span>
+            </div>
+          )}
         </div>
       </div>
 
       {reportType === 'vendor ledger' && <VendorLedger shopId={shopId} />}
       {reportType === 'stock / dead level' && <DeadLevelReport shopId={shopId} isAdmin={userRole === 'admin'} />}
       {reportType === 'customer ledger' && <CustomerLedger shopId={shopId} isAdmin={userRole === 'admin'} />}
+      {reportType === 'profit & loss' && hasSearched && !loadError && generated && (
+        <ProfitLossReport
+          key={`${generated.startStr}-${generated.endStr}-${generatedNonce}`}
+          shopId={shopId}
+          sales={profitLossSales}
+          expenses={profitLossExpenses}
+          products={products}
+          customers={customers}
+          startDate={generated.startStr}
+          endDate={generated.endStr}
+          onExportLinesChange={handleProfitLossExportLines}
+        />
+      )}
 
       {!['vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && !hasSearched && (
         <div className="glass-card p-16 text-center">
@@ -198,91 +267,8 @@ const DetailedReports: React.FC = () => {
         </div>
       )}
 
-      {hasSearched && !loadError && generated && reportType === 'profit' && (() => {
-        const startDate = generated.start;
-        const endDate = generated.end;
-
-        const filteredSales = sales.filter(s => {
-          const d = toDisplayDate(s.saleDate, s.saleDateClient);
-          if (!d) return false;
-          return isWithinInterval(d, { start: startDate, end: endDate });
-        });
-        const filteredExpenses = expenses.filter(e => {
-          const d = e.expenseDate?.toDate ? e.expenseDate.toDate() : new Date(e.expenseDate);
-          return isWithinInterval(d, { start: startDate, end: endDate });
-        });
-
-        const totalRevenue = filteredSales.reduce((acc, s) => acc + (s.totalAmount || 0), 0);
-
-        const totalCOGS = filteredSales.reduce((acc, s) => {
-          return acc + (s.totalCOGS ?? getSalesCogs([s], products));
-        }, 0);
-
-        const totalExpensesAmt = filteredExpenses.reduce((acc, e) => acc + (e.amount || 0), 0);
-        const netProfit = totalRevenue - totalCOGS - totalExpensesAmt;
-        const margin = totalRevenue > 0 ? ((netProfit / totalRevenue) * 100) : 0;
-
-        return (
-          <div className="space-y-6">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-              <div className="glass-card p-6 border-l-4 border-l-emerald-500">
-                <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Total Revenue</p>
-                <p className="text-2xl font-bold text-emerald-600">{formatCurrency(totalRevenue)}</p>
-                <p className="text-slate-400 text-xs mt-1">{filteredSales.length} sales</p>
-              </div>
-              <div className="glass-card p-6 border-l-4 border-l-orange-500">
-                <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Cost of Goods Sold</p>
-                <p className="text-2xl font-bold text-orange-600">{formatCurrency(totalCOGS)}</p>
-                <p className="text-slate-400 text-xs mt-1">Product costs</p>
-              </div>
-              <div className="glass-card p-6 border-l-4 border-l-red-500">
-                <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Operating Expenses</p>
-                <p className="text-2xl font-bold text-red-600">{formatCurrency(totalExpensesAmt)}</p>
-                <p className="text-slate-400 text-xs mt-1">{filteredExpenses.length} entries</p>
-              </div>
-              <div className={cn("glass-card p-6 border-l-4", netProfit >= 0 ? "border-l-violet-500" : "border-l-red-500")}>
-                <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Net Profit</p>
-                <p className={cn("text-2xl font-bold", netProfit >= 0 ? "text-violet-600" : "text-red-600")}>
-                  {formatCurrency(netProfit)}
-                </p>
-                <p className="text-slate-400 text-xs mt-1">{margin.toFixed(1)}% margin</p>
-              </div>
-            </div>
-
-            {/* Profit Breakdown */}
-            <div className="glass-card p-8">
-              <h3 className="text-lg font-bold text-slate-900 mb-6">Profit Breakdown</h3>
-              <div className="space-y-4">
-                <div className="flex justify-between items-center py-3 border-b border-slate-100">
-                  <span className="text-sm font-medium text-slate-600">Revenue from Sales</span>
-                  <span className="text-sm font-bold text-emerald-600">+ {formatCurrency(totalRevenue)}</span>
-                </div>
-                <div className="flex justify-between items-center py-3 border-b border-slate-100">
-                  <span className="text-sm font-medium text-slate-600">Cost of Goods Sold (COGS)</span>
-                  <span className="text-sm font-bold text-orange-600">- {formatCurrency(totalCOGS)}</span>
-                </div>
-                <div className="flex justify-between items-center py-3 border-b border-slate-100">
-                  <span className="text-sm font-medium text-slate-600">Gross Profit</span>
-                  <span className="text-sm font-bold text-slate-900">{formatCurrency(totalRevenue - totalCOGS)}</span>
-                </div>
-                <div className="flex justify-between items-center py-3 border-b border-slate-100">
-                  <span className="text-sm font-medium text-slate-600">Operating Expenses</span>
-                  <span className="text-sm font-bold text-red-600">- {formatCurrency(totalExpensesAmt)}</span>
-                </div>
-                <div className="flex justify-between items-center py-4 bg-slate-50 rounded-xl px-4 -mx-4">
-                  <span className="text-base font-bold text-slate-900">Net Profit</span>
-                  <span className={cn("text-xl font-black", netProfit >= 0 ? "text-violet-600" : "text-red-600")}>
-                    {formatCurrency(netProfit)}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
       {/* Report Summary Cards */}
-      {hasSearched && !loadError && !['profit', 'vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && (
+      {hasSearched && !loadError && !['profit & loss', 'vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="glass-card p-6">
             <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Total Entries</p>
@@ -304,7 +290,7 @@ const DetailedReports: React.FC = () => {
       )}
 
       {/* Report Table */}
-      {hasSearched && !loadError && !['profit', 'vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && (
+      {hasSearched && !loadError && !['profit & loss', 'vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && (
         <div className="glass-card overflow-hidden">
           <div className="px-8 py-6 border-b border-slate-100 flex items-center justify-between">
             <h3 className="text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2">

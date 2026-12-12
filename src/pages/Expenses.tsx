@@ -32,7 +32,7 @@ import {
   type BillItemInput, type VendorRow,
 } from '../lib/bills';
 import {
-  canWriteFinanceAccount,
+  canPayFromFinanceAccount,
   deleteExpenseWithAccount,
   recordExpenseWithAccount,
   updateExpenseWithAccount,
@@ -77,7 +77,7 @@ const Expenses: React.FC = () => {
     if (!shopId) return [];
     const order: Record<string, number> = { shopCash: 0, primaryOnline: 1, secondaryBank: 2 };
     return (allAccounts || [])
-      .filter((a) => !a.isArchived && canWriteFinanceAccount(a, shopId, !isCashier))
+      .filter((a) => !a.isArchived && canPayFromFinanceAccount(a, shopId, !isCashier))
       .sort((a, b) => {
         const ownDiff = Number(a.ownerShopId !== shopId) - Number(b.ownerShopId !== shopId);
         if (ownDiff !== 0) return ownDiff;
@@ -770,6 +770,12 @@ const AddExpenseModal: React.FC<{
               {isEditing && expense?.paidFromAccountId == null && (
                 <option value="">Legacy (Unlinked — no ledger entry)</option>
               )}
+              {isEditing && expense?.paidFromAccountId &&
+                !accounts.some((acc) => acc.id === expense.paidFromAccountId) && (
+                  <option value={expense.paidFromAccountId} disabled>
+                    Historical account (not Cash/Online — choose Cash/Online to change amount/account)
+                  </option>
+                )}
               {accounts.map((acc) => {
                 const avail =
                   Math.round(Number(acc.balance) || 0) +

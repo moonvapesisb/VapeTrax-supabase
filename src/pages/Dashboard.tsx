@@ -21,7 +21,11 @@ import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../lib/db';
 import {
+  financeAccountClass,
+  financeShareScope,
+  FINANCE_ACCOUNT_CLASS_LABELS,
   FINANCE_ACCOUNT_TYPE_LABELS,
+  FINANCE_SHARE_SCOPE_LABELS,
   isOverdrawn,
   summarizeVisibleFinanceView,
   type FinanceAccountType,
@@ -358,7 +362,7 @@ const Dashboard: React.FC = () => {
         <div className="flex items-center gap-2 px-2">
           <Landmark className="text-violet-600" size={22} />
           <h2 className="text-xl font-bold text-slate-900">
-            {isAdmin ? 'Live Cash & Bank Balances' : 'Shop Cash Register'}
+            {isAdmin ? 'Live Cash + Online Balances' : 'Shop Cash Register'}
           </h2>
           {isAdmin && (
             <Link
@@ -374,12 +378,14 @@ const Dashboard: React.FC = () => {
         <div className={cn("grid grid-cols-1 gap-4", isAdmin ? "md:grid-cols-2 lg:grid-cols-4" : "max-w-sm")}>
           {isAdmin && (
             <div className="glass-card p-5 border-l-4 border-l-violet-600">
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Combined Total</p>
-              <p className="text-2xl font-black text-slate-900 mt-1">{formatCurrency(combinedTotals.combinedTotal)}</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Both Shops Cash + Online Total</p>
+              <p className="text-2xl font-black text-slate-900 mt-1">{formatCurrency(combinedTotals.bothShopsCashOnlineTotal)}</p>
               <p className="text-[11px] text-slate-500 mt-2">
-                Own cash + primary ({formatCurrency(combinedTotals.ownCash + combinedTotals.ownPrimary)})
-                {combinedTotals.accessibleBanks !== 0 && ` · Banks ${formatCurrency(combinedTotals.accessibleBanks)}`}
-                {combinedTotals.linkedCashAndPrimary !== 0 && ` · Branches ${formatCurrency(combinedTotals.linkedCashAndPrimary)}`}
+                This shop {formatCurrency(combinedTotals.ownShopCashOnlineTotal)}
+                {' '}· Other shop {formatCurrency(combinedTotals.otherShopCashOnlineTotal)}
+                <br />
+                Assets excluded {formatCurrency(combinedTotals.ownOtherCurrentAssetTotal + combinedTotals.otherOtherCurrentAssetTotal)}
+                {' '}· Liabilities owed excluded {formatCurrency(combinedTotals.ownCurrentLiabilityTotal + combinedTotals.otherCurrentLiabilityTotal)}
               </p>
             </div>
           )}
@@ -424,7 +430,7 @@ const Dashboard: React.FC = () => {
             <div className="glass-card p-5 border-l-4 border-l-amber-500">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Bank Accounts ({accessibleBanks.length})
+                  Other Cash / Online Accounts ({accessibleBanks.length})
                 </p>
                 {accessibleBanks.some((b) => isOverdrawn(b)) && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-100 text-rose-700">
@@ -443,10 +449,11 @@ const Dashboard: React.FC = () => {
                   accessibleBanks.slice(0, 3).map((b) => (
                     <div key={b.id} className="flex items-center justify-between gap-2 truncate">
                       <span className="truncate">
-                        {b.name}
+                        {b.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(b)]}
+                        {' '}· {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(b)]}
                         {b.ownerShopId !== shopId && (
                           <span className="text-indigo-700 font-semibold">
-                            {' '}· Shared ({shopLabelById.get(b.ownerShopId) ?? b.ownerShopId.slice(0, 8)})
+                            {' '}· Other shop ({shopLabelById.get(b.ownerShopId) ?? b.ownerShopId.slice(0, 8)})
                           </span>
                         )}
                       </span>
@@ -456,7 +463,7 @@ const Dashboard: React.FC = () => {
                     </div>
                   ))
                 ) : (
-                  <p>No secondary banks added</p>
+                  <p>No other cash/online accounts</p>
                 )}
               </div>
             </div>
@@ -476,29 +483,33 @@ const Dashboard: React.FC = () => {
                     As of {new Date(branch.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="bg-slate-50 rounded-xl p-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400 font-semibold">Cash</span>
-                      {branch.shopCashOverdrawn && (
-                        <span className="text-[9px] font-black uppercase text-rose-600">Overdrawn</span>
-                      )}
-                    </div>
-                    <p className={cn("font-bold mt-0.5", branch.shopCashOverdrawn ? "text-rose-600" : "text-slate-900")}>
-                      {formatCurrency(branch.shopCashBalance)}
-                    </p>
-                  </div>
-                  <div className="bg-slate-50 rounded-xl p-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400 font-semibold truncate">{branch.primaryOnlineName}</span>
-                      {branch.primaryOnlineOverdrawn && (
-                        <span className="text-[9px] font-black uppercase text-rose-600">Overdrawn</span>
-                      )}
-                    </div>
-                    <p className={cn("font-bold mt-0.5", branch.primaryOnlineOverdrawn ? "text-rose-600" : "text-slate-900")}>
-                      {formatCurrency(branch.primaryOnlineBalance)}
-                    </p>
-                  </div>
+                <div className="bg-emerald-50 rounded-xl p-2.5 text-xs">
+                  <span className="text-slate-500 font-semibold">Cash + Online Total</span>
+                  <p className="font-black text-lg mt-0.5 text-slate-900">
+                    {formatCurrency(branch.cashOnlineTotal ?? branch.shopCashBalance + branch.primaryOnlineBalance)}
+                  </p>
+                </div>
+                <div className="text-[11px] text-slate-500 space-y-1 max-h-32 overflow-y-auto">
+                  {branch.accounts?.length ? branch.accounts.map((acc) => {
+                    const cls = financeAccountClass({
+                      type: acc.type, name: acc.name,
+                      accountClass: acc.accountClass, shareScope: acc.shareScope,
+                    });
+                    return (
+                      <div key={acc.id} className="flex items-center justify-between gap-2">
+                        <span className="truncate">{acc.name} · {FINANCE_ACCOUNT_CLASS_LABELS[cls]}</span>
+                        <span className="font-semibold text-slate-700 shrink-0">
+                          {formatCurrency(cls === 'currentLiability' ? Math.abs(acc.balance) : acc.balance)}
+                          {cls === 'currentLiability' ? ' owed' : ''}
+                        </span>
+                      </div>
+                    );
+                  }) : (
+                    <>
+                      <div className="flex justify-between"><span>Shop Cash</span><strong>{formatCurrency(branch.shopCashBalance)}</strong></div>
+                      <div className="flex justify-between"><span>{branch.primaryOnlineName}</span><strong>{formatCurrency(branch.primaryOnlineBalance)}</strong></div>
+                    </>
+                  )}
                 </div>
               </div>
             ))}

@@ -72,7 +72,7 @@ const Finance: React.FC = () => {
             .select('amount,category,expenseDate,vendorId')
             .eq('shopId', shopId).gte('expenseDate', addDaysKey(today, -28) + 'T00:00:00+05:00'),
           (supabase as any).from('finance_accounts')
-            .select('name,type,balance,isArchived,ownerShopId').eq('ownerShopId', shopId),
+            .select('*').eq('ownerShopId', shopId),
           fetchBills(shopId), fetchRecurringBills(shopId),
         ]);
         if (salesRes.error) throw salesRes.error;
@@ -112,8 +112,16 @@ const Finance: React.FC = () => {
           amount: Number(e.amount) || 0, category: e.category ?? '', vendorId: e.vendorId ?? null,
         })));
 
-        const accounts = (accRes.data ?? []).filter((a: any) =>
-          !a.isArchived && !/receivable|payable/i.test(a.name ?? ''));
+        const accounts = (accRes.data ?? []).filter((a: any) => {
+          if (a.isArchived) return false;
+          const cls = a.accountClass ||
+            (a.type === 'shopCash' ? 'cash'
+              : a.type === 'primaryOnline' ? 'online'
+              : /payable/i.test(a.name ?? '') ? 'currentLiability'
+              : /receivable/i.test(a.name ?? '') ? 'otherCurrentAsset'
+              : 'online');
+          return cls === 'cash' || cls === 'online';
+        });
         setAccountLines(accounts.map((a: any) => ({ name: a.name, balance: Number(a.balance) || 0 })));
         setOpening(accounts.reduce((sum: number, a: any) => sum + (Number(a.balance) || 0), 0));
 

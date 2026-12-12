@@ -28,8 +28,14 @@ import {
   archiveFinanceAccount,
   canReverseFinanceTransaction,
   createSecondaryBankAccount,
+  financeAccountClass,
+  financeDisplayBalance,
+  financeShareScope,
+  FINANCE_ACCOUNT_CLASS_LABELS,
   FINANCE_ACCOUNT_TYPE_LABELS,
+  FINANCE_SHARE_SCOPE_LABELS,
   FINANCE_TX_TYPE_LABELS,
+  isCashOnlineAccount,
   isOverdrawn,
   PAYOUT_CATEGORIES,
   recordOpeningBalance,
@@ -39,7 +45,9 @@ import {
   transferFunds,
   updateFinanceAccountDetails,
   type ActorMeta,
+  type FinanceAccountClass,
   type FinanceAccountType,
+  type FinanceShareScope,
   type FinanceTransactionType,
   type PayoutCategory,
 } from '../lib/financeAccounts';
@@ -55,7 +63,7 @@ type ModalState =
   | { kind: 'createBank' }
   | { kind: 'editAccount'; account: FinanceAccountRow }
   | { kind: 'opening'; account: FinanceAccountRow }
-  | { kind: 'transfer'; fromAccountId?: string }
+  | { kind: 'transfer'; fromAccountId?: string; toAccountId?: string }
   | { kind: 'payout'; accountId?: string }
   | { kind: 'reverseTx'; tx: FinanceTransactionRow };
 
@@ -97,6 +105,7 @@ const ManageCash: React.FC = () => {
     activeAccounts,
     archivedAccounts,
     writableAccounts,
+    payableAccounts,
     linkedSummaries,
     shopLabelById,
     combinedTotals: totals,
@@ -117,6 +126,15 @@ const ManageCash: React.FC = () => {
   const accountById = useMemo(
     () => new Map<string, FinanceAccountRow>(visibleAccounts.map((a) => [a.id, a])),
     [visibleAccounts],
+  );
+
+  const ownAccounts = activeAccounts.filter((a) => a.ownerShopId === shopId);
+  const cashOnlineAccounts = activeAccounts.filter((a) => isCashOnlineAccount(a));
+  const otherCurrentAssetAccounts = ownAccounts.filter(
+    (a) => financeAccountClass(a) === 'otherCurrentAsset',
+  );
+  const currentLiabilityAccounts = ownAccounts.filter(
+    (a) => financeAccountClass(a) === 'currentLiability',
   );
 
   const visibleAccountIds = useMemo(
@@ -200,7 +218,7 @@ const ManageCash: React.FC = () => {
 
   const handleArchiveAccount = async (acc: FinanceAccountRow) => {
     if (!shopId) return;
-    if (!window.confirm(`Archive bank account "${acc.name}"? Archived accounts are hidden from active pickers.`)) {
+    if (!window.confirm(`Archive account "${acc.name}"? Archived accounts are hidden from active pickers.`)) {
       return;
     }
     try {
@@ -209,6 +227,123 @@ const ManageCash: React.FC = () => {
     } catch (error: unknown) {
       toast.error(friendlyError(error, 'Could not archive account.'));
     }
+  };
+
+  const renderAccountCard = (acc: FinanceAccountRow) => {
+    const isOwned = acc.ownerShopId === shopId;
+    const cls = financeAccountClass(acc);
+    const scope = financeShareScope(acc);
+    const overdrawn = isOverdrawn(acc);
+    const hasOpening = allTransactions.some(
+      (tx) => tx.accountId === acc.id && tx.type === 'opening',
+    );
+    const canArchive =
+      isOwned && acc.type === 'secondaryBank' && Math.round(Number(acc.balance) || 0) === 0;
+    const displayBalance = financeDisplayBalance(acc);
+    return (
+      <div
+        key={acc.id}
+        className={cn(
+          "glass-card p-5 flex flex-col justify-between gap-4 border",
+          overdrawn ? "border-rose-300 bg-rose-50/30" : "border-slate-200",
+        )}
+      >
+        <div>
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-violet-100 text-violet-700">
+                  {FINANCE_ACCOUNT_CLASS_LABELS[cls]}
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700">
+                  {FINANCE_SHARE_SCOPE_LABELS[scope]}
+                </span>
+                {!isOwned && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-100 text-indigo-700">
+                    {shopLabelById.get(acc.ownerShopId) ?? acc.ownerShopId.slice(0, 8)}
+                  </span>
+                )}
+                {overdrawn && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-700">
+                    Overdrawn
+                  </span>
+                )}
+              </div>
+              <h3 className="text-lg font-bold text-slate-900">{acc.name}</h3>
+              <p className="text-xs text-slate-500">
+                {FINANCE_ACCOUNT_TYPE_LABELS[acc.type as FinanceAccountType] ?? acc.type}
+                {(acc.bankName || acc.accountNumber) &&
+                  ` · ${[acc.bankName, acc.accountNumber].filter(Boolean).join(' · ')}`}
+              </p>
+            </div>
+          </div>
+          <p className={cn("text-3xl font-black mt-3", overdrawn ? "text-rose-600" : "text-slate-900")}>
+            {formatCurrency(displayBalance)}
+            {cls === 'currentLiability' && (
+              <span className="text-sm font-bold text-slate-500"> owed</span>
+            )}
+          </p>
+          {(cls === 'otherCurrentAsset' || cls === 'currentLiability') && (
+            <p className="text-[11px] text-slate-500 mt-1">Excluded from Cash + Online total.</p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+          {cls === 'currentLiability' ? (
+            <button
+              onClick={() => setModal({ kind: 'transfer', toAccountId: acc.id })}
+              disabled={writableAccounts.length < 2}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-40"
+            >
+              Transfer / Pay
+            </button>
+          ) : (
+            <button
+              onClick={() => setModal({ kind: 'transfer', fromAccountId: acc.id })}
+              disabled={Math.round(Number(acc.balance) || 0) <= 0 || writableAccounts.length < 2}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-40"
+            >
+              Transfer Out
+            </button>
+          )}
+          {(cls === 'cash' || cls === 'online') && (
+            <button
+              onClick={() => setModal({ kind: 'payout', accountId: acc.id })}
+              disabled={Math.round(Number(acc.balance) || 0) <= 0}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 disabled:opacity-40"
+            >
+              Payout
+            </button>
+          )}
+          {isOwned && !hasOpening && (
+            <button
+              onClick={() => setModal({ kind: 'opening', account: acc })}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700"
+            >
+              {cls === 'currentLiability' ? 'Set Opening Owed' : 'Set Opening'}
+            </button>
+          )}
+          {isOwned && (
+            <button
+              onClick={() => setModal({ kind: 'editAccount', account: acc })}
+              className="ml-auto p-1.5 rounded-lg text-slate-400 hover:text-violet-600 hover:bg-violet-50"
+              title="Edit account classification, sharing and bank info"
+            >
+              <Edit2 size={15} />
+            </button>
+          )}
+          {isOwned && acc.type === 'secondaryBank' && (
+            <button
+              onClick={() => handleArchiveAccount(acc)}
+              disabled={!canArchive}
+              title={canArchive ? 'Archive account' : 'Balance must be 0 to archive'}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30"
+            >
+              <Archive size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
   };
 
   if (accountsRaw === undefined || transactionsRaw === undefined || !shopId) {
@@ -233,7 +368,7 @@ const ManageCash: React.FC = () => {
               )}
             </div>
             <p className="text-slate-500 text-sm">
-              Track shop cash, primary online receipts, secondary bank accounts, transfers, payouts, and linked branch balances
+              Track cash and online balances, other current assets, current liabilities, transfers, payouts, and linked shop balances
             </p>
           </div>
         </div>
@@ -249,7 +384,7 @@ const ManageCash: React.FC = () => {
           </button>
           <button
             onClick={() => setModal({ kind: 'payout' })}
-            disabled={writableAccounts.length === 0}
+            disabled={payableAccounts.length === 0}
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs uppercase tracking-wider transition-all disabled:opacity-50"
           >
             <Send size={16} />
@@ -260,7 +395,7 @@ const ManageCash: React.FC = () => {
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl text-xs uppercase tracking-wider shadow-lg shadow-violet-600/20 transition-all"
           >
             <Plus size={16} />
-            Add Bank Account
+            Add Account
           </button>
         </div>
       </header>
@@ -282,38 +417,41 @@ const ManageCash: React.FC = () => {
         </div>
       )}
 
-      {/* Summary Totals */}
+      {/* Summary Totals: Cash + Online only. Assets/liabilities excluded. */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-        <div className="glass-card p-5 border-l-4 border-l-violet-600">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Combined Total (Own + Shared + Branches)</p>
-          <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.combinedTotal)}</p>
-        </div>
         <div className="glass-card p-5 border-l-4 border-l-emerald-500">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Own Shop Cash</p>
-          <p className={cn("text-2xl font-black mt-1", totals.ownCash < 0 ? "text-rose-600" : "text-slate-900")}>
-            {formatCurrency(totals.ownCash)}
-          </p>
+          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">This Shop Cash + Online Total</p>
+          <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.ownShopCashOnlineTotal)}</p>
+          <p className="text-[11px] text-slate-500 mt-2">Cash {formatCurrency(totals.ownCash)} · Primary Online {formatCurrency(totals.ownPrimary)}</p>
         </div>
         <div className="glass-card p-5 border-l-4 border-l-cyan-500">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Own Primary Online</p>
-          <p className={cn("text-2xl font-black mt-1", totals.ownPrimary < 0 ? "text-rose-600" : "text-slate-900")}>
-            {formatCurrency(totals.ownPrimary)}
-          </p>
+          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Other Shop Cash + Online Total</p>
+          <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.otherShopCashOnlineTotal)}</p>
+          <p className="text-[11px] text-slate-500 mt-2">Linked shop accounts are listed at the end.</p>
+        </div>
+        <div className="glass-card p-5 border-l-4 border-l-violet-600">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Both Shops Cash + Online Total</p>
+          <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.bothShopsCashOnlineTotal)}</p>
+          <p className="text-[11px] text-slate-500 mt-2">Combined Total (Cash + Online only)</p>
         </div>
         <div className="glass-card p-5 border-l-4 border-l-amber-500">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Bank Accounts (Own &amp; Shared)</p>
-          <p className={cn("text-2xl font-black mt-1", totals.accessibleBanks < 0 ? "text-rose-600" : "text-slate-900")}>
-            {formatCurrency(totals.accessibleBanks)}
+          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Excluded From Cash + Online</p>
+          <p className="text-sm font-bold text-slate-900 mt-2">
+            Other Current Assets {formatCurrency(totals.ownOtherCurrentAssetTotal + totals.otherOtherCurrentAssetTotal)}
           </p>
+          <p className="text-sm font-bold text-slate-900 mt-1">
+            Current Liabilities owed {formatCurrency(totals.ownCurrentLiabilityTotal + totals.otherCurrentLiabilityTotal)}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-2">Receivable/payable balances are shown on the side, not in the total.</p>
         </div>
       </div>
 
-      {/* Active Accounts Grid */}
+      {/* Cash + Online accounts */}
       <section className="space-y-4">
         <div className="flex items-center justify-between px-1">
           <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
             <Wallet size={20} className="text-violet-600" />
-            Accounts ({activeAccounts.length})
+            Cash &amp; Online Accounts ({cashOnlineAccounts.length})
           </h2>
           {archivedAccounts.length > 0 && (
             <button
@@ -324,172 +462,145 @@ const ManageCash: React.FC = () => {
             </button>
           )}
         </div>
-
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {activeAccounts.map((acc) => {
-            const isOwned = acc.ownerShopId === shopId;
-            const overdrawn = isOverdrawn(acc);
-            const hasOpening = allTransactions.some(
-              (tx) => tx.accountId === acc.id && tx.type === 'opening',
-            );
-            const canArchive =
-              isOwned && acc.type === 'secondaryBank' && Math.round(Number(acc.balance) || 0) === 0;
-
-            return (
-              <div
-                key={acc.id}
-                className={cn(
-                  "glass-card p-5 flex flex-col justify-between gap-4 border",
-                  overdrawn ? "border-rose-300 bg-rose-50/30" : "border-slate-200",
-                )}
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700">
-                          {FINANCE_ACCOUNT_TYPE_LABELS[acc.type as FinanceAccountType] ?? acc.type}
-                        </span>
-                        {!isOwned && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-100 text-indigo-700">
-                            Shared · {shopLabelById.get(acc.ownerShopId) ?? acc.ownerShopId.slice(0, 8)}
-                          </span>
-                        )}
-                        {overdrawn && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-700">
-                            Overdrawn
-                          </span>
-                        )}
-                      </div>
-                      <h3 className="text-lg font-bold text-slate-900">{acc.name}</h3>
-                      {(acc.bankName || acc.accountNumber) && (
-                        <p className="text-xs text-slate-500">
-                          {[acc.bankName, acc.accountNumber].filter(Boolean).join(' · ')}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <p className={cn("text-3xl font-black mt-3", overdrawn ? "text-rose-600" : "text-slate-900")}>
-                    {formatCurrency(acc.balance)}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
-                  <button
-                    onClick={() => setModal({ kind: 'transfer', fromAccountId: acc.id })}
-                    disabled={Math.round(Number(acc.balance) || 0) <= 0 || writableAccounts.length < 2}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-40"
-                  >
-                    Transfer Out
-                  </button>
-                  <button
-                    onClick={() => setModal({ kind: 'payout', accountId: acc.id })}
-                    disabled={Math.round(Number(acc.balance) || 0) <= 0}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 disabled:opacity-40"
-                  >
-                    Payout
-                  </button>
-                  {isOwned && !hasOpening && (
-                    <button
-                      onClick={() => setModal({ kind: 'opening', account: acc })}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700"
-                    >
-                      Set Opening
-                    </button>
-                  )}
-                  {isOwned && (
-                    <button
-                      onClick={() => setModal({ kind: 'editAccount', account: acc })}
-                      className="ml-auto p-1.5 rounded-lg text-slate-400 hover:text-violet-600 hover:bg-violet-50"
-                      title="Edit account name / bank info"
-                    >
-                      <Edit2 size={15} />
-                    </button>
-                  )}
-                  {isOwned && acc.type === 'secondaryBank' && (
-                    <button
-                      onClick={() => handleArchiveAccount(acc)}
-                      disabled={!canArchive}
-                      title={canArchive ? 'Archive bank account' : 'Balance must be 0 to archive'}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30"
-                    >
-                      <Archive size={15} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+          {cashOnlineAccounts.map(renderAccountCard)}
         </div>
-
-        {showArchived && archivedAccounts.length > 0 && (
-          <div className="glass-card p-4 space-y-2">
-            <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Archived Bank Accounts</p>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {archivedAccounts.map((acc) => (
-                <div key={acc.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                  <p className="font-bold text-slate-700">{acc.name}</p>
-                  <p className="text-slate-500">{[acc.bankName, acc.accountNumber].filter(Boolean).join(' · ') || 'No bank details'}</p>
-                  <p className="text-slate-400 mt-1">Balance: {formatCurrency(acc.balance)}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
       </section>
 
-      {/* Linked Branches Read-Only Summary */}
+      {(otherCurrentAssetAccounts.length > 0 || currentLiabilityAccounts.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section className="space-y-4">
+            <h2 className="text-lg font-bold text-slate-900 px-1">
+              Other Current Assets ({otherCurrentAssetAccounts.length})
+            </h2>
+            {otherCurrentAssetAccounts.length ? (
+              <div className="grid grid-cols-1 gap-5">
+                {otherCurrentAssetAccounts.map(renderAccountCard)}
+              </div>
+            ) : (
+              <div className="glass-card p-5 text-sm text-slate-500">No other current asset accounts.</div>
+            )}
+          </section>
+          <section className="space-y-4">
+            <h2 className="text-lg font-bold text-slate-900 px-1">
+              Current Liabilities ({currentLiabilityAccounts.length})
+            </h2>
+            {currentLiabilityAccounts.length ? (
+              <div className="grid grid-cols-1 gap-5">
+                {currentLiabilityAccounts.map(renderAccountCard)}
+              </div>
+            ) : (
+              <div className="glass-card p-5 text-sm text-slate-500">No current liability accounts.</div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {showArchived && archivedAccounts.length > 0 && (
+        <div className="glass-card p-4 space-y-2">
+          <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Archived Accounts</p>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {archivedAccounts.map((acc) => (
+              <div key={acc.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                <p className="font-bold text-slate-700">{acc.name}</p>
+                <p className="text-slate-500">
+                  {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}
+                </p>
+                <p className="text-slate-500">{[acc.bankName, acc.accountNumber].filter(Boolean).join(' · ') || 'No bank details'}</p>
+                <p className="text-slate-400 mt-1">
+                  Balance: {formatCurrency(financeDisplayBalance(acc))}
+                  {financeAccountClass(acc) === 'currentLiability' ? ' owed' : ''}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Other shop: every account balance, totals by classification */}
       <section className="space-y-3">
         <div className="flex items-center justify-between px-1">
           <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
             <Building2 size={20} className="text-violet-600" />
-            Linked Branches (Read-Only Cash &amp; Primary Online)
+            Other Shop Accounts
           </h2>
         </div>
-
         {linkedSummaries.length === 0 ? (
           <div className="glass-card p-5 text-sm text-slate-500">
-            No directly linked shops right now. Link shops in Shop Transfers to see branch cash &amp; online totals and share secondary bank accounts.
+            No directly linked shops right now. Link shops in Shop Transfers to see the other shop total and each account balance.
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {linkedSummaries.map((branch) => (
-              <div key={branch.shopId} className="glass-card p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-bold text-slate-900">{branch.shopName}</h3>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500">
-                    As of {new Date(branch.fetchedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="bg-slate-50 rounded-xl p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500 font-semibold">Shop Cash</span>
-                      {branch.shopCashOverdrawn && (
-                        <span className="text-[10px] font-black uppercase text-rose-600">Overdrawn</span>
-                      )}
-                    </div>
-                    <p className={cn("text-lg font-black mt-1", branch.shopCashOverdrawn ? "text-rose-600" : "text-slate-900")}>
-                      {formatCurrency(branch.shopCashBalance)}
-                    </p>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {linkedSummaries.map((branch) => {
+              const branchAccounts = branch.accounts ?? [];
+              const branchCashOnline = branch.cashOnlineTotal ??
+                branch.shopCashBalance + branch.primaryOnlineBalance;
+              return (
+                <div key={branch.shopId} className="glass-card p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-bold text-slate-900">{branch.shopName}</h3>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500">
+                      As of {new Date(branch.fetchedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                    </span>
                   </div>
-                  <div className="bg-slate-50 rounded-xl p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500 font-semibold truncate">{branch.primaryOnlineName}</span>
-                      {branch.primaryOnlineOverdrawn && (
-                        <span className="text-[10px] font-black uppercase text-rose-600">Overdrawn</span>
-                      )}
+                  <div className="grid grid-cols-3 gap-3 text-xs">
+                    <div className="bg-emerald-50 rounded-xl p-3">
+                      <span className="text-slate-500 font-semibold">Cash + Online Total</span>
+                      <p className="text-lg font-black mt-1 text-slate-900">{formatCurrency(branchCashOnline)}</p>
                     </div>
-                    <p className={cn("text-lg font-black mt-1", branch.primaryOnlineOverdrawn ? "text-rose-600" : "text-slate-900")}>
-                      {formatCurrency(branch.primaryOnlineBalance)}
-                    </p>
+                    <div className="bg-slate-50 rounded-xl p-3">
+                      <span className="text-slate-500 font-semibold">Other Current Assets</span>
+                      <p className="text-lg font-black mt-1 text-slate-900">{formatCurrency(branch.otherCurrentAssetTotal ?? 0)}</p>
+                    </div>
+                    <div className="bg-amber-50 rounded-xl p-3">
+                      <span className="text-slate-500 font-semibold">Liabilities Owed</span>
+                      <p className="text-lg font-black mt-1 text-slate-900">{formatCurrency(branch.currentLiabilityTotal ?? 0)}</p>
+                    </div>
                   </div>
+                  {branchAccounts.length ? (
+                    <div className="divide-y divide-slate-100 text-sm">
+                      {branchAccounts.map((acc) => {
+                        const cls = financeAccountClass({
+                          type: acc.type, name: acc.name,
+                          accountClass: acc.accountClass, shareScope: acc.shareScope,
+                        });
+                        const scope = financeShareScope({
+                          type: acc.type, name: acc.name,
+                          accountClass: acc.accountClass, shareScope: acc.shareScope,
+                        });
+                        return (
+                          <div key={acc.id} className="py-2 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-800 truncate">{acc.name}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {FINANCE_ACCOUNT_CLASS_LABELS[cls]} · {FINANCE_SHARE_SCOPE_LABELS[scope]}
+                              </p>
+                            </div>
+                            <p className={cn("font-black whitespace-nowrap", acc.isOverdrawn && cls !== 'currentLiability' ? "text-rose-600" : "text-slate-900")}>
+                              {formatCurrency(cls === 'currentLiability' ? Math.abs(acc.balance) : acc.balance)}
+                              {cls === 'currentLiability' ? ' owed' : ''}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500">
+                      Shop Cash {formatCurrency(branch.shopCashBalance)} · {branch.primaryOnlineName} {formatCurrency(branch.primaryOnlineBalance)}
+                    </p>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
+        <div className="glass-card p-5 border-l-4 border-l-violet-600 flex flex-col md:flex-row md:items-center justify-between gap-2">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Both Shops Cash + Online Total</p>
+            <p className="text-xs text-slate-500">This shop {formatCurrency(totals.ownShopCashOnlineTotal)} + Other shop {formatCurrency(totals.otherShopCashOnlineTotal)}. Assets/liabilities excluded.</p>
+          </div>
+          <p className="text-3xl font-black text-slate-900">{formatCurrency(totals.bothShopsCashOnlineTotal)}</p>
+        </div>
       </section>
 
       {/* Transaction History with Filters & Pagination */}
@@ -709,6 +820,7 @@ const ManageCash: React.FC = () => {
           shopId={shopId}
           accounts={writableAccounts}
           initialFromId={modal.fromAccountId}
+          initialToId={modal.toAccountId}
           actor={actor}
           onClose={() => setModal({ kind: 'none' })}
         />
@@ -716,7 +828,7 @@ const ManageCash: React.FC = () => {
       {modal.kind === 'payout' && (
         <PayoutModal
           shopId={shopId}
-          accounts={writableAccounts}
+          accounts={payableAccounts}
           initialAccountId={modal.accountId}
           actor={actor}
           onClose={() => setModal({ kind: 'none' })}
@@ -766,6 +878,8 @@ const CreateBankModal: React.FC<{ shopId: string; actor: ActorMeta; onClose: () 
   const [bankName, setBankName] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [openingBalance, setOpeningBalance] = useState('');
+  const [accountClass, setAccountClass] = useState<FinanceAccountClass>('online');
+  const [shareScope, setShareScope] = useState<FinanceShareScope>('shopOnly');
   const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -779,19 +893,21 @@ const CreateBankModal: React.FC<{ shopId: string; actor: ActorMeta; onClose: () 
         bankName: bankName || null,
         accountNumber: accountNumber || null,
         openingBalance: openVal,
+        accountClass,
+        shareScope,
         actor,
       });
-      toast.success('Bank account created');
+      toast.success('Account created');
       onClose();
     } catch (error: unknown) {
-      toast.error(friendlyError(error, 'Could not create bank account.'));
+      toast.error(friendlyError(error, 'Could not create account.'));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <ModalShell title="Add Bank Account" onClose={onClose}>
+    <ModalShell title="Add Account" onClose={onClose}>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Account Name</label>
@@ -803,6 +919,31 @@ const CreateBankModal: React.FC<{ shopId: string; actor: ActorMeta; onClose: () 
             className="mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm"
           />
         </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Account Type</label>
+            <select value={accountClass} onChange={(e) => setAccountClass(e.target.value as FinanceAccountClass)}
+              className="mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+              <option value="cash">Cash</option>
+              <option value="online">Online</option>
+              <option value="otherCurrentAsset">Other Current Asset</option>
+              <option value="currentLiability">Current Liability</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Sharing</label>
+            <select value={shareScope} onChange={(e) => setShareScope(e.target.value as FinanceShareScope)}
+              className="mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+              <option value="shopOnly">Only this shop</option>
+              <option value="sharedLinked">Shared with linked shop</option>
+            </select>
+          </div>
+        </div>
+        <p className="text-[11px] text-slate-500">
+          Only Cash and Online are included in shop and both-shops totals. Other Current Asset and
+          Current Liability stay on the side. Shared accounts can be seen/used by the linked shop;
+          Only this shop accounts appear in the other shop summary read-only.
+        </p>
         <div>
           <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Bank Name (optional)</label>
           <input
@@ -822,7 +963,9 @@ const CreateBankModal: React.FC<{ shopId: string; actor: ActorMeta; onClose: () 
           />
         </div>
         <div>
-          <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Opening Balance (Rs, optional)</label>
+          <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            {accountClass === 'currentLiability' ? 'Opening Amount Owed (Rs, optional)' : 'Opening Balance (Rs, optional)'}
+          </label>
           <input
             type="number"
             min={0}
@@ -853,7 +996,10 @@ const EditAccountModal: React.FC<{ shopId: string; account: FinanceAccountRow; o
   const [name, setName] = useState(account.name);
   const [bankName, setBankName] = useState(account.bankName || '');
   const [accountNumber, setAccountNumber] = useState(account.accountNumber || '');
+  const [accountClass, setAccountClass] = useState<FinanceAccountClass>(financeAccountClass(account));
+  const [shareScope, setShareScope] = useState<FinanceShareScope>(financeShareScope(account));
   const [saving, setSaving] = useState(false);
+  const isSystemAccount = account.type !== 'secondaryBank';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -865,6 +1011,8 @@ const EditAccountModal: React.FC<{ shopId: string; account: FinanceAccountRow; o
         name,
         bankName: bankName || null,
         accountNumber: accountNumber || null,
+        accountClass,
+        shareScope,
       });
       toast.success('Account updated');
       onClose();
@@ -887,6 +1035,33 @@ const EditAccountModal: React.FC<{ shopId: string; account: FinanceAccountRow; o
             className="mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm"
           />
         </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Account Type</label>
+            <select value={accountClass} disabled={isSystemAccount}
+              onChange={(e) => setAccountClass(e.target.value as FinanceAccountClass)}
+              className="mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm disabled:opacity-50">
+              <option value="cash">Cash</option>
+              <option value="online">Online</option>
+              <option value="otherCurrentAsset">Other Current Asset</option>
+              <option value="currentLiability">Current Liability</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Sharing</label>
+            <select value={shareScope} disabled={isSystemAccount}
+              onChange={(e) => setShareScope(e.target.value as FinanceShareScope)}
+              className="mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm disabled:opacity-50">
+              <option value="shopOnly">Only this shop</option>
+              <option value="sharedLinked">Shared with linked shop</option>
+            </select>
+          </div>
+        </div>
+        <p className="text-[11px] text-slate-500">
+          {isSystemAccount
+            ? 'Shop Cash and Primary Online classification and sharing are fixed.'
+            : 'Only Cash and Online count in totals. Changing to or from Current Liability requires zero balance.'}
+        </p>
         <div>
           <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Bank / Wallet Name</label>
           <input
@@ -936,7 +1111,7 @@ const OpeningBalanceModal: React.FC<{
         notes: notes || null,
         actor,
       });
-      toast.success('Opening balance recorded');
+      toast.success(financeAccountClass(account) === 'currentLiability' ? 'Opening amount owed recorded' : 'Opening balance recorded');
       onClose();
     } catch (error: unknown) {
       toast.error(friendlyError(error, 'Could not record opening balance.'));
@@ -946,7 +1121,7 @@ const OpeningBalanceModal: React.FC<{
   };
 
   return (
-    <ModalShell title={`Set Opening Balance · ${account.name}`} onClose={onClose}>
+    <ModalShell title={`${financeAccountClass(account) === 'currentLiability' ? 'Set Opening Amount Owed' : 'Set Opening Balance'} · ${account.name}`} onClose={onClose}>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Amount (Whole Rs)</label>
@@ -985,13 +1160,17 @@ const TransferModal: React.FC<{
   shopId: string;
   accounts: FinanceAccountRow[];
   initialFromId?: string;
+  initialToId?: string;
   actor: ActorMeta;
   onClose: () => void;
-}> = ({ shopId, accounts, initialFromId, actor, onClose }) => {
-  const defaultFrom = initialFromId || accounts[0]?.id || '';
-  const defaultTo = accounts.find((a) => a.id !== defaultFrom)?.id || '';
+}> = ({ shopId, accounts, initialFromId, initialToId, actor, onClose }) => {
+  const defaultTo = initialToId || '';
+  const defaultFrom = initialFromId ||
+    accounts.find((a) => a.id !== defaultTo && Number(a.balance) > 0)?.id ||
+    accounts.find((a) => a.id !== defaultTo)?.id || '';
+  const resolvedDefaultTo = defaultTo || accounts.find((a) => a.id !== defaultFrom)?.id || '';
   const [fromAccountId, setFromAccountId] = useState(defaultFrom);
-  const [toAccountId, setToAccountId] = useState(defaultTo);
+  const [toAccountId, setToAccountId] = useState(resolvedDefaultTo);
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [notes, setNotes] = useState('');
@@ -1046,7 +1225,8 @@ const TransferModal: React.FC<{
           >
             {accounts.map((acc) => (
               <option key={acc.id} value={acc.id}>
-                {acc.name}{acc.ownerShopId !== shopId ? ' · Shared' : ''} (Avail: {formatCurrency(acc.balance)})
+                {acc.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}
+                {acc.ownerShopId !== shopId ? ' · Other shop' : ''} (Avail: {formatCurrency(acc.balance)})
               </option>
             ))}
           </select>
@@ -1062,7 +1242,8 @@ const TransferModal: React.FC<{
               .filter((acc) => acc.id !== fromAccountId)
               .map((acc) => (
                 <option key={acc.id} value={acc.id}>
-                  {acc.name}{acc.ownerShopId !== shopId ? ' · Shared' : ''} ({formatCurrency(acc.balance)})
+                  {acc.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}
+                  {acc.ownerShopId !== shopId ? ' · Other shop' : ''} ({formatCurrency(financeDisplayBalance(acc))}{financeAccountClass(acc) === 'currentLiability' ? ' owed' : ''})
                 </option>
               ))}
           </select>
@@ -1172,7 +1353,8 @@ const PayoutModal: React.FC<{
           >
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.name}{a.ownerShopId !== shopId ? ' · Shared' : ''} (Avail: {formatCurrency(a.balance)})
+                {a.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(a)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(a)]}
+                {a.ownerShopId !== shopId ? ' · Other shop' : ''} (Avail: {formatCurrency(a.balance)})
               </option>
             ))}
           </select>
