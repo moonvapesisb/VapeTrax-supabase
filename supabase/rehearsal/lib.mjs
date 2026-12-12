@@ -62,6 +62,13 @@ export const RERUN_UNSAFE = new Map([
   // `drop_all_policies` on finance_accounts / finance_transactions would
   // overwrite 20261127100000's finance ledger hooks and SELECT policies.
   ['20261012100000_lockdown_followup.sql', 'it would overwrite 20261127100000 process_checkout/process_reversal and drop finance SELECT policies'],
+  // Muse SQL 10 replaces preview_transfer/transfer_stock with valued
+  // receivable/payable versions. Re-running the original transfer file
+  // alone would silently put back stock-only transfers.
+  ['20261012200000_shop_links_and_transfers.sql', 'it would undo Muse SQL 10 preview_transfer/transfer_stock receivable/payable valuation'],
+  // Muse SQL 10 also replaces get_linked_shops_finance_summary to include
+  // counterpartyShopId; SQL 9 alone would remove that field.
+  ['20261212090000_muse_finance_account_classes.sql', 'it would undo Muse SQL 10 linked-summary counterpartyShopId'],
 ]);
 
 /** Every migration in supabase/migrations, in filename (= apply) order. */
