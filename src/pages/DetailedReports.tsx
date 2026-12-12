@@ -20,6 +20,7 @@ import { useAuth } from '../contexts/AuthContext';
 import * as XLSX from 'xlsx';
 import { toDisplayDate } from '../lib/dates';
 import { getSalesCogs } from '../lib/finance';
+import { VendorLedger } from '../components/reports/VendorLedger';
 
 // Reports read exactly the chosen dates, page by page, with no fixed window.
 // saleDate is set on every sale; saleDateClient is Firestore JSON on old rows.
@@ -129,7 +130,7 @@ const DetailedReports: React.FC = () => {
         <div className="flex-1 space-y-3">
           <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Report Type</label>
           <div className="flex bg-slate-50 border border-slate-100 rounded-xl p-1">
-            {['profit', 'sales', 'expenses'].map((type) => (
+            {['profit', 'sales', 'expenses', 'vendor ledger'].map((type) => (
               <button
                 key={type}
                 onClick={() => setReportType(type)}
@@ -175,7 +176,9 @@ const DetailedReports: React.FC = () => {
         </div>
       </div>
 
-      {!hasSearched && (
+      {reportType === 'vendor ledger' && <VendorLedger shopId={shopId} />}
+
+      {reportType !== 'vendor ledger' && !hasSearched && (
         <div className="glass-card p-16 text-center">
           <div className="w-16 h-16 rounded-full bg-violet-50 flex items-center justify-center mx-auto mb-4">
             <Search className="text-violet-300" size={32} />
@@ -184,7 +187,7 @@ const DetailedReports: React.FC = () => {
         </div>
       )}
 
-      {hasSearched && loadError && (
+      {reportType !== 'vendor ledger' && hasSearched && loadError && (
         <div role="alert" className="glass-card p-6 border-l-4 border-l-red-500">
           <p className="text-sm font-bold text-red-600">The report could not be loaded completely, so it is not shown.</p>
           <p className="text-xs text-slate-500 mt-1">{loadError.message} Click Generate to try again.</p>
