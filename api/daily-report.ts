@@ -270,6 +270,58 @@ export default async function handler(req: any, res: any) {
       }));
     const cashTotal = cashAccounts.reduce((sum: number, a: any) => sum + a.balance, 0);
 
+    // Account Reconciliation (Muse SQL 11): latest day-end cash
+    // reconciliation for the report date + customer cash exchange
+    // totals. Missing tables (SQL not run yet) -> null, never breaks.
+    let cashReconciliation: any = null;
+    let customerCashExchange: any = null;
+    try {
+      const { data: reconRows, error: reconError } = await supabase
+        .from('cash_reconciliations')
+        .select('businessDate,accountName,openingBalance,cashSales,splitCashSales,onlineSalesInfo,cashExpenses,cashBillPayments,customerCashIn,customerCashOut,expectedClosing,countedClosing,difference,reason,status,submittedByName')
+        .eq('shopId', shopId).eq('businessDate', dateStr)
+        .in('status', ['submitted', 'approved'])
+        .order('submittedAt', { ascending: false }).limit(1);
+      if (!reconError && reconRows && reconRows.length) {
+        const r: any = reconRows[0];
+        cashReconciliation = {
+          businessDate: r.businessDate, accountName: r.accountName,
+          openingCash: num(r.openingBalance),
+          cashSale: num(r.cashSales) + num(r.splitCashSales),
+          onlineSale: num(r.onlineSalesInfo),
+          cashExpenses: num(r.cashExpenses) + num(r.cashBillPayments),
+          customerCashIn: num(r.customerCashIn),
+          customerCashOut: num(r.customerCashOut),
+          expectedClosing: num(r.expectedClosing),
+          countedClosing: num(r.countedClosing),
+          difference: num(r.difference),
+          differenceLabel: num(r.difference) === 0 ? 'reconciled'
+            : num(r.difference) < 0 ? 'short' : 'excess',
+          reason: r.reason, status: r.status,
+          submittedBy: r.submittedByName,
+        };
+      }
+      const { data: exRows, error: exError } = await supabase
+        .from('customer_cash_exchanges')
+        .select('direction,cashAmount,onlineAmount,feeAmount')
+        .eq('shopId', shopId).eq('status', 'posted')
+        .gte('occurredAt', startIso).lte('occurredAt', endIso);
+      if (!exError && exRows) {
+        customerCashExchange = {
+          count: exRows.length,
+          cashGiven: round2(exRows.filter((e: any) => e.direction === 'giveCashReceiveOnline')
+            .reduce((sum: number, e: any) => sum + num(e.cashAmount), 0)),
+          onlineReceived: round2(exRows.filter((e: any) => e.direction === 'giveCashReceiveOnline')
+            .reduce((sum: number, e: any) => sum + num(e.onlineAmount), 0)),
+          cashReceived: round2(exRows.filter((e: any) => e.direction === 'receiveCashSendOnline')
+            .reduce((sum: number, e: any) => sum + num(e.cashAmount), 0)),
+          onlineSent: round2(exRows.filter((e: any) => e.direction === 'receiveCashSendOnline')
+            .reduce((sum: number, e: any) => sum + num(e.onlineAmount), 0)),
+          feeTotal: round2(exRows.reduce((sum: number, e: any) => sum + num(e.feeAmount), 0)),
+        };
+      }
+    } catch { /* reconciliation tables not present yet */ }
+
     return res.status(200).json({
       shop: shopKey,
       shopName: settings?.shopName || shop.label,
@@ -293,6 +345,8 @@ export default async function handler(req: any, res: any) {
       },
       stockAlerts,
       stockAlertCounts,
+      cashReconciliation,
+      customerCashExchange,
     });
   } catch {
     return res.status(500).json({ error: 'Report query failed' });
