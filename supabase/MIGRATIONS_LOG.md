@@ -11,6 +11,8 @@ Applied in filename order in the Supabase SQL Editor.
 - `20261212100000_muse_stock_transfer_receivable_payable.sql` — Muse SQL 10, applied live 2026-12-12. Stock transfer auto receivable/payable at last purchase price.
 - `20261212110000_muse_day_end_cash_reconciliation.sql` — Muse SQL 11, applied live 2026-12-12. Account Reconciliation: day-end cash reconciliation + customer cash exchange.
 
+- `20261212120000_muse_allowance_overuse_charge.sql` — Muse SQL 12, NOT RUN YET. Employee Allowance overuse at sale price + chronological recalculation; run before deploying matching app build. Never run Muse SQL 7 again once SQL 12 is applied (it would restore whole-overage charging).
+
 ## Known Limitations (Cash & Bank Module)
 
 - **Edit-sale reversal/checkout crash window**: Editing an existing sale executes `process_reversal` online first and then queues the replacement `process_checkout` locally in Dexie. If the browser crashes, loses power, or is closed between `process_reversal` succeeding and the replacement checkout being queued, the original sale is already reversed on the server while the unsaved replacement items remain in the cart.
