@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { KeyRound, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { KeyRound, Lock, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { formatCurrency, cn } from '../../lib/utils';
 import { friendlyError } from '../../lib/errors';
@@ -7,6 +7,7 @@ import {
   computeAllowanceMonth, allowanceCartWarning, pktMonthKey,
   type AllowanceMonth, type AllowanceProfile,
 } from '../../lib/customerLedger';
+import { shouldAutoLock } from '../../lib/allowanceForm';
 import {
   verifyEmployeeCode, recordUsageByCode, fetchCombinedAllowance, fetchAllowanceProfiles,
   fetchProductCategories, fetchAllowanceProducts, type AllowanceProduct,
@@ -22,13 +23,13 @@ interface Identified {
 }
 
 /**
- * Employee code entry: Sabtain/Talha enter their own code at whichever
+ * Employee code entry: each employee enters their own code at whichever
  * shop they are in, see combined remaining allowance (both linked
  * shops), then add ml / coil usage. Code is verified server-side
  * against a hash; it is never stored or shown in the app.
  */
-const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose: () => void; onRecorded?: () => void; isAdmin?: boolean; onOpenSetup?: () => void }> =
-({ shopId, onClose, onRecorded, isAdmin, onOpenSetup }) => {
+const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void; onRecorded?: () => void; isAdmin?: boolean; onOpenSetup?: () => void; embedded?: boolean }> =
+({ shopId, onClose, onRecorded, isAdmin, onOpenSetup, embedded }) => {
   const [code, setCode] = useState('');
   const [identified, setIdentified] = useState<Identified | null>(null);
   const [kind, setKind] = useState<'ml' | 'coil'>('ml');
@@ -46,10 +47,30 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose: () => void; 
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [profileCount, setProfileCount] = useState<number | null>(null);
+  // Privacy: cashier never fetches employee profiles/count — code is
+  // verified server-side and only that employee's own data is shown.
   useEffect(() => {
-    if (!shopId) return;
+    if (!shopId || !isAdmin) return;
     fetchAllowanceProfiles(shopId).then(p => setProfileCount(p.length)).catch(() => setProfileCount(null));
-  }, [shopId]);
+  }, [shopId, isAdmin]);
+
+  const lock = useCallback(() => {
+    setIdentified(null); setCode(''); setResult(null);
+    setProductId(''); setProductSearch('');
+  }, []);
+  // Auto-lock 2 minutes after last interaction while identified.
+  const lastActivityRef = useRef(Date.now());
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+  useEffect(() => {
+    if (!identified) return;
+    lastActivityRef.current = Date.now();
+    const t = setInterval(() => {
+      if (shouldAutoLock(lastActivityRef.current, Date.now(), busyRef.current)) lock();
+    }, 5000);
+    return () => clearInterval(t);
+  }, [identified, lock]);
+  const touch = () => { lastActivityRef.current = Date.now(); };
 
   const loadCombined = async (profile: AllowanceProfile): Promise<Identified> => {
     const monthKey = pktMonthKey(new Date());
@@ -112,7 +133,7 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose: () => void; 
       });
       if (res?.status !== 'applied') {
         toast.error('Invalid employee code for this shop.');
-        setIdentified(null);
+        lock();
         return;
       }
       const after = await loadCombined(identified.profile);
@@ -134,9 +155,10 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose: () => void; 
     } finally { setBusy(false); }
   };
 
-  return (
-    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden">
+  const card = (
+      <div onClick={touch} onKeyDown={touch} className={embedded
+        ? 'bg-white rounded-3xl w-full max-w-xl mx-auto border border-slate-200 overflow-hidden shadow-sm'
+        : 'bg-white rounded-3xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden'}>
         <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-xl bg-violet-600 flex items-center justify-center text-white">
@@ -147,7 +169,7 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose: () => void; 
               <p className="text-slate-500 text-xs">Enter your code to add your ml / coil — stock only, no sale is created</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-2 hover:bg-slate-200 rounded-xl text-slate-400"><X size={20} /></button>
+          {onClose && !embedded && <button onClick={onClose} className="p-2 hover:bg-slate-200 rounded-xl text-slate-400"><X size={20} /></button>}
         </div>
         <div className="p-6 space-y-4">
           {!identified ? (
@@ -163,11 +185,10 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose: () => void; 
                 className="w-full py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl disabled:opacity-40">
                 {busy ? 'Checking…' : 'Verify code'}
               </button>
-              {profileCount === 0 && (
+              {isAdmin && profileCount === 0 && (
                 <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-xs font-semibold text-amber-700 space-y-2">
-                  <p>No employee allowance profiles in this shop yet, so no code will work.
-                  {isAdmin ? ' Set up Sabtain / Talha first:' : ' Ask admin to set up Sabtain / Talha in Employee Allowance Setup.'}</p>
-                  {isAdmin && onOpenSetup && (
+                  <p>No employee allowance profiles in this shop yet, so no code will work. Add an employee first:</p>
+                  {onOpenSetup && (
                     <button onClick={onOpenSetup}
                       className="px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-bold">
                       Open Employee Allowance Setup
@@ -175,9 +196,15 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose: () => void; 
                   )}
                 </div>
               )}
-              {profileCount !== null && profileCount > 0 && isAdmin && onOpenSetup && (
+              {!isAdmin && (
+                <p className="text-center text-xs text-slate-400">
+                  Enter your own code to see your remaining allowance. If your code does not work,
+                  no employee allowance is set up yet — ask admin.
+                </p>
+              )}
+              {isAdmin && profileCount !== null && profileCount > 0 && onOpenSetup && (
                 <button onClick={onOpenSetup} className="w-full text-xs font-bold text-violet-600">
-                  Admin: Employee Allowance Setup (presets, profiles, codes)
+                  Admin: Employee Allowance Setup
                 </button>
               )}
             </>
@@ -230,12 +257,22 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose: () => void; 
                 className="w-full py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl disabled:opacity-40">
                 {busy ? 'Recording…' : `Add ${quantity}${kind === 'ml' ? 'ml' : ' coil'}`}
               </button>
-              <button onClick={() => { setIdentified(null); setCode(''); setResult(null); }}
+              <button onClick={lock}
+                className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl flex items-center justify-center gap-2">
+                <Lock size={16} /> Done / Lock
+              </button>
+              <button onClick={lock}
                 className="w-full text-xs font-bold text-slate-500">Use a different code</button>
+              <p className="text-center text-[11px] text-slate-400">Auto-locks after 2 minutes without activity.</p>
             </>
           )}
         </div>
       </div>
+  );
+  if (embedded) return card;
+  return (
+    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      {card}
     </div>
   );
 };
