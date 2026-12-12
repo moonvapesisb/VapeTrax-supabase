@@ -21,6 +21,7 @@ Naming rule:
 | 8 | `20261212080000_muse_utilities_electricity.sql` | Utilities / Electricity meter readings and bill estimate | Applied live 12 Dec 2026 |
 | 9 | `20261212090000_muse_finance_account_classes.sql` | Finance account classes (Cash/Online/Other Current Asset/Current Liability) and sharing scope | Applied live 12 Dec 2026 |
 | 10 | `20261212100000_muse_stock_transfer_receivable_payable.sql` | Stock transfer auto receivable/payable at last purchase price, with guarded reversal | NOT RUN YET |
+| 11 | `20261212110000_muse_day_end_cash_reconciliation.sql` | Account Reconciliation: day-end cash reconciliation (submit with difference, adjustment to counted cash) + customer cash exchange | NOT RUN YET |
 
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
