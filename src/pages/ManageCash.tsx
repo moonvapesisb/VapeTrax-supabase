@@ -258,6 +258,11 @@ const ManageCash: React.FC = () => {
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700">
                   {FINANCE_SHARE_SCOPE_LABELS[scope]}
                 </span>
+                {acc.counterpartyShopId && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-cyan-100 text-cyan-700">
+                    Inter-shop
+                  </span>
+                )}
                 {!isOwned && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-100 text-indigo-700">
                     {shopLabelById.get(acc.ownerShopId) ?? acc.ownerShopId.slice(0, 8)}
@@ -418,7 +423,7 @@ const ManageCash: React.FC = () => {
       )}
 
       {/* Summary Totals: Cash + Online only. Assets/liabilities excluded. */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="glass-card p-5 border-l-4 border-l-emerald-500">
           <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">This Shop Cash + Online Total</p>
           <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.ownShopCashOnlineTotal)}</p>
@@ -433,16 +438,6 @@ const ManageCash: React.FC = () => {
           <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Both Shops Cash + Online Total</p>
           <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.bothShopsCashOnlineTotal)}</p>
           <p className="text-[11px] text-slate-500 mt-2">Combined Total (Cash + Online only)</p>
-        </div>
-        <div className="glass-card p-5 border-l-4 border-l-amber-500">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Excluded From Cash + Online</p>
-          <p className="text-sm font-bold text-slate-900 mt-2">
-            Other Current Assets {formatCurrency(totals.ownOtherCurrentAssetTotal + totals.otherOtherCurrentAssetTotal)}
-          </p>
-          <p className="text-sm font-bold text-slate-900 mt-1">
-            Current Liabilities owed {formatCurrency(totals.ownCurrentLiabilityTotal + totals.otherCurrentLiabilityTotal)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-2">Receivable/payable balances are shown on the side, not in the total.</p>
         </div>
       </div>
 
@@ -574,6 +569,7 @@ const ManageCash: React.FC = () => {
                               <p className="font-semibold text-slate-800 truncate">{acc.name}</p>
                               <p className="text-[11px] text-slate-500">
                                 {FINANCE_ACCOUNT_CLASS_LABELS[cls]} · {FINANCE_SHARE_SCOPE_LABELS[scope]}
+                                {acc.counterpartyShopId ? ' · Inter-shop' : ''}
                               </p>
                             </div>
                             <p className={cn("font-black whitespace-nowrap", acc.isOverdrawn && cls !== 'currentLiability' ? "text-rose-600" : "text-slate-900")}>
