@@ -103,7 +103,7 @@ begin
 
   -- 2. create_finance_account + update_finance_account + archive_finance_account (as authenticated admin A)
   perform pg_temp.act_as(v_a);
-  r := public.create_finance_account(v_bank_a, v_a, 'Meezan Secondary', 'secondaryBank', 'Meezan Bank', '0123', 0, null);
+  r := public.create_finance_account_v2(v_bank_a, v_a, 'Meezan Secondary', 'secondaryBank', 'Meezan Bank', '0123', 0, null, 'online', 'sharedLinked');
   perform pg_temp.check('create_finance_account created secondaryBank', r->>'status' = 'applied');
   r := public.create_finance_account(v_bank_z, v_a, 'Zero Bank', 'secondaryBank', 'UBL', '9999', 0, null);
   perform pg_temp.check('create_finance_account second bank ok', r->>'status' = 'applied');
