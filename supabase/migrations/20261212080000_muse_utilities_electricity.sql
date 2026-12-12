@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 8
--- Status: NOT RUN YET — run in Supabase before deploying Utilities UI.
+-- Status: APPLIED LIVE in Supabase on 12 Dec 2026. Do not rename this migration.
 -- =====================================================================
 -- 20261212080000_muse_utilities_electricity.sql
 -- Utilities section, Electricity first (user approved 12 Dec 2026):

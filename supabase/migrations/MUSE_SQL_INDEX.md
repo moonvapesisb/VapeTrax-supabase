@@ -18,7 +18,7 @@ Naming rule:
 | 5 | `20261212050000_bills_expenses_edit.sql` | Bills & expenses edit | Applied live 12 Dec 2026 |
 | 6 | `20261212060000_credit_entry_delete.sql` | Credit entry delete | Applied live 12 Dec 2026 |
 | 7 | `20261212070000_employee_allowances.sql` | Employee allowances | Applied live 12 Dec 2026 |
-| 8 | `20261212080000_muse_utilities_electricity.sql` | Utilities / Electricity meter readings and bill estimate | Not run yet — build in progress; run before Utilities UI go-live |
+| 8 | `20261212080000_muse_utilities_electricity.sql` | Utilities / Electricity meter readings and bill estimate | Applied live 12 Dec 2026 |
 
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
