@@ -78,6 +78,9 @@ export const RERUN_UNSAFE = new Map([
   // recalculation/record/verify/combined. SQL 12 alone would restore
   // sale-price-only charging.
   ['20261212120000_muse_allowance_overuse_charge.sql', 'it would undo Muse SQL 14 custom overuse charge mode/rates'],
+  // Muse SQL 15 adds fundAddition reference type + fundsAdded breakdown.
+  // SQL 11/13 alone would remove those.
+  ['20261212130000_muse_admin_only_finance_accounts.sql', 'it would undo Muse SQL 15 fundsAdded breakdown/reference type'],
 ]);
 
 /** Every migration in supabase/migrations, in filename (= apply) order. */
