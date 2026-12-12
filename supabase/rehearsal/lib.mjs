@@ -69,6 +69,15 @@ export const RERUN_UNSAFE = new Map([
   // Muse SQL 10 also replaces get_linked_shops_finance_summary to include
   // counterpartyShopId; SQL 9 alone would remove that field.
   ['20261212090000_muse_finance_account_classes.sql', 'it would undo Muse SQL 10 linked-summary counterpartyShopId'],
+  // Muse SQL 13 adds accessScope to the linked summary and owner-only
+  // guards to Account Reconciliation. Re-running SQL 10 or SQL 11 alone
+  // would silently downgrade those (cashier could see/use Askari again).
+  ['20261212100000_muse_stock_transfer_receivable_payable.sql', 'it would undo Muse SQL 13 linked-summary accessScope'],
+  ['20261212110000_muse_day_end_cash_reconciliation.sql', 'it would undo Muse SQL 13 owner-only Account Reconciliation guards/list'],
+  // Muse SQL 14 adds custom overuse charge mode/rates to allowance
+  // recalculation/record/verify/combined. SQL 12 alone would restore
+  // sale-price-only charging.
+  ['20261212120000_muse_allowance_overuse_charge.sql', 'it would undo Muse SQL 14 custom overuse charge mode/rates'],
 ]);
 
 /** Every migration in supabase/migrations, in filename (= apply) order. */
