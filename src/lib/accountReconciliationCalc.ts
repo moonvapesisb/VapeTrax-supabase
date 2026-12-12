@@ -35,7 +35,7 @@ export function exchangeFee(
 /** Expected closing from breakdown parts (mirrors the SQL preview). */
 export interface ExpectedClosingParts {
   openingBalance: number; cashSales: number; splitCashSales: number;
-  creditCashReceived: number; customerCashIn: number; customerCashOut: number;
+  creditCashReceived: number; fundsAdded?: number; customerCashIn: number; customerCashOut: number;
   transfersIn: number; transfersOut: number; cashExpenses: number;
   cashBillPayments: number; expenseReversals: number; payouts: number;
   returns: number; adjustments: number; otherIn: number; otherOut: number;
@@ -43,7 +43,7 @@ export interface ExpectedClosingParts {
 
 export function expectedClosing(b: ExpectedClosingParts): number {
   return b.openingBalance
-    + b.cashSales + b.splitCashSales + b.creditCashReceived
+    + b.cashSales + b.splitCashSales + b.creditCashReceived + (b.fundsAdded || 0)
     + b.customerCashIn + b.transfersIn + b.expenseReversals
     + b.adjustments + b.otherIn
     - b.customerCashOut - b.transfersOut - b.cashExpenses

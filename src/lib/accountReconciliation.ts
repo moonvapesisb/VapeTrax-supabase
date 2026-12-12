@@ -20,7 +20,7 @@ export interface ReconAccount {
 
 export interface CashBreakdown {
   openingBalance: number; cashSales: number; splitCashSales: number;
-  onlineSalesInfo: number; creditCashReceived: number;
+  onlineSalesInfo: number; creditCashReceived: number; fundsAdded?: number;
   customerCashIn: number; customerCashOut: number;
   transfersIn: number; transfersOut: number;
   cashExpenses: number; cashBillPayments: number; expenseReversals: number;
@@ -38,7 +38,7 @@ export interface CashReconciliation {
   id: string; shopId: string; businessDate: string;
   accountId: string; accountName: string | null;
   openingBalance: number; cashSales: number; splitCashSales: number;
-  onlineSalesInfo: number; creditCashReceived: number;
+  onlineSalesInfo: number; creditCashReceived: number; fundsAdded?: number;
   customerCashIn: number; customerCashOut: number;
   transfersIn: number; transfersOut: number;
   cashExpenses: number; cashBillPayments: number; expenseReversals: number;
