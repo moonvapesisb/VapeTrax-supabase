@@ -66,6 +66,15 @@ await migrate(db, {
   },
 });
 
+// SQL 14 default is custom Rs90/ml; this SQL 12 rehearsal explicitly
+// selects sale price to verify sale-price charging remains available.
+await db.exec(`
+  update public.employee_allowances
+     set "overuseChargeMode" = 'sale_price', "customOverMlRate" = 90,
+         "customOverCoilAmount" = null;
+  select private.allowance_recalculate_month(
+    '${A}', 'sabtain', '2026-12', null, null, null);
+`);
 ok('Muse SQL 12 exists and all migrations apply twice', !!FILE);
 const q = async (sql, p = []) => (await db.query(sql, p)).rows;
 const q1 = async (sql, p = []) => (await q(sql, p))[0];
@@ -140,10 +149,13 @@ ok('backdated 2ml recalculates later entries chronologically',
   && (await usage('jan-2')).amount === 100
   && (await usage('jan-3')).amount === 60);
 await call(A, 'delete_allowance_usage', { p_usage_id: 'jan-0', p_shop_id: A });
+const jan1AfterDelete = await usage('jan-1');
+const jan2AfterDelete = await usage('jan-2');
 ok('delete recalculates month back to crossing split',
-  (await usage('jan-1')).within_q === 18
-  && (await usage('jan-2')).within_q === 2
-  && (await usage('jan-2')).amount === 60);
+  jan1AfterDelete.within_q === 18
+  && jan2AfterDelete.within_q === 2
+  && jan2AfterDelete.amount === 60,
+  JSON.stringify({ jan1AfterDelete, jan2AfterDelete }));
 
 // Edit earlier entry down: later over charge disappears.
 await call(A, 'upsert_allowance_usage', {
