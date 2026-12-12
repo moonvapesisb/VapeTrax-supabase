@@ -22,6 +22,7 @@ Naming rule:
 | 9 | `20261212090000_muse_finance_account_classes.sql` | Finance account classes (Cash/Online/Other Current Asset/Current Liability) and sharing scope | Applied live 12 Dec 2026 |
 | 10 | `20261212100000_muse_stock_transfer_receivable_payable.sql` | Stock transfer auto receivable/payable at last purchase price, with guarded reversal | Applied live 12 Dec 2026 |
 | 11 | `20261212110000_muse_day_end_cash_reconciliation.sql` | Account Reconciliation: day-end cash reconciliation (submit with difference, adjustment to counted cash) + customer cash exchange | Applied live 12 Dec 2026 |
+| 12 | `20261212120000_muse_allowance_overuse_charge.sql` | Employee Allowance overuse charge at sale price: incremental over portion, stored breakdown, chronological month recalculation | NOT RUN YET |
 
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
