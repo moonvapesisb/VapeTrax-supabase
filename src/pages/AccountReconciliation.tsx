@@ -301,6 +301,7 @@ export const AccountReconciliation: React.FC = () => {
                   <Row label="of which split-payment cash" value={breakdown.splitCashSales} muted />)}
                 <Row label="Online sale today (not in cash)" value={breakdown.onlineSalesInfo} muted />
                 <Row label="Credit cash received" value={breakdown.creditCashReceived} />
+                {(breakdown.fundsAdded || 0) !== 0 && <Row label="Funds added" value={breakdown.fundsAdded || 0} />}
                 <Row label="Customer cash received (exchange)" value={breakdown.customerCashIn} />
                 <Row label="Customer cash given (exchange)" value={-breakdown.customerCashOut} />
                 <Row label="Transfers in" value={breakdown.transfersIn} />

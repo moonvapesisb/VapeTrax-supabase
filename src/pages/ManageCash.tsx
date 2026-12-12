@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -14,6 +14,8 @@ import {
   Send,
   Wallet,
   X,
+  CircleDollarSign,
+  Trash2,
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import toast from 'react-hot-toast';
@@ -60,6 +62,14 @@ import { buildActorMeta } from '../lib/actor';
 import { friendlyError } from '../lib/errors';
 import { cn, formatCurrency } from '../lib/utils';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
+import {
+  createFundAddition, deleteFundAddition, fetchFundAdditions, filterFundAdditions,
+  FUND_SOURCE_LABELS, FUND_SOURCE_OPTIONS, fundAccountingTreatment,
+  reverseFundAddition, updateFundAddition, validateFundAddition,
+  type FundAddition, type FundSourceType,
+} from '../lib/fundAdditions';
+import { syncFinanceFromCloud } from '../lib/sync';
+import { newFinanceId } from '../lib/financeAccounts';
 
 const TX_PAGE_SIZE = 25;
 
@@ -70,6 +80,7 @@ type ModalState =
   | { kind: 'opening'; account: FinanceAccountRow }
   | { kind: 'transfer'; fromAccountId?: string; toAccountId?: string }
   | { kind: 'payout'; accountId?: string }
+  | { kind: 'addFunds'; accountId?: string; editing?: FundAddition }
   | { kind: 'reverseTx'; tx: FinanceTransactionRow };
 
 const ManageCash: React.FC = () => {
@@ -86,6 +97,19 @@ const ManageCash: React.FC = () => {
 
   const [modal, setModal] = useState<ModalState>({ kind: 'none' });
   const [showArchived, setShowArchived] = useState(false);
+  const [fundAdditions, setFundAdditions] = useState<FundAddition[]>([]);
+  const [fundSourceFilter, setFundSourceFilter] = useState('all');
+  const [fundStatusFilter, setFundStatusFilter] = useState('all');
+  const [fundSearch, setFundSearch] = useState('');
+  const [fundReload, setFundReload] = useState(0);
+  useEffect(() => {
+    if (!shopId || !isAdmin) { setFundAdditions([]); return; }
+    let cancelled = false;
+    fetchFundAdditions(shopId)
+      .then((rows) => { if (!cancelled) setFundAdditions(rows); })
+      .catch(() => { if (!cancelled) setFundAdditions([]); });
+    return () => { cancelled = true; };
+  }, [shopId, isAdmin, fundReload]);
 
   // Transaction History Filters + Pagination
   const [filterAccountId, setFilterAccountId] = useState('all');
@@ -135,6 +159,10 @@ const ManageCash: React.FC = () => {
 
   const ownAccounts = activeAccounts.filter((a) => a.ownerShopId === shopId);
   const cashOnlineAccounts = activeAccounts.filter((a) => isCashOnlineAccount(a));
+  const ownCashOnlineAccounts = ownAccounts.filter((a) => isCashOnlineAccount(a));
+  const visibleFundAdditions = filterFundAdditions<FundAddition>(fundAdditions, {
+    sourceType: fundSourceFilter, status: fundStatusFilter, search: fundSearch,
+  });
   const otherCurrentAssetAccounts = ownAccounts.filter(
     (a) => financeAccountClass(a) === 'otherCurrentAsset',
   );
@@ -320,6 +348,14 @@ const ManageCash: React.FC = () => {
               Transfer Out
             </button>
           )}
+          {isAdmin && isOwned && (cls === 'cash' || cls === 'online') && (
+            <button
+              onClick={() => setModal({ kind: 'addFunds', accountId: acc.id })}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              Add Funds
+            </button>
+          )}
           {(cls === 'cash' || cls === 'online') && (
             <button
               onClick={() => setModal({ kind: 'payout', accountId: acc.id })}
@@ -395,6 +431,16 @@ const ManageCash: React.FC = () => {
           >
             Account Reconciliation
           </a>
+          {isAdmin && (
+            <button
+              onClick={() => setModal({ kind: 'addFunds' })}
+              disabled={ownCashOnlineAccounts.length === 0}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs uppercase tracking-wider shadow-lg shadow-emerald-600/20 transition-all disabled:opacity-50"
+            >
+              <CircleDollarSign size={16} />
+              Add Funds
+            </button>
+          )}
           <button
             onClick={() => setModal({ kind: 'transfer' })}
             disabled={writableAccounts.length < 2}
@@ -615,6 +661,87 @@ const ManageCash: React.FC = () => {
           <p className="text-3xl font-black text-slate-900">{formatCurrency(totals.bothShopsCashOnlineTotal)}</p>
         </div>
       </section>
+
+
+      {isAdmin && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between px-1">
+            <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+              <CircleDollarSign size={20} className="text-emerald-600" />
+              Funds Added History ({visibleFundAdditions.length})
+            </h2>
+            <span className="text-xs font-semibold text-slate-500">Admin/owner only</span>
+          </div>
+          <div className="glass-card p-4 grid grid-cols-1 md:grid-cols-3 gap-3">
+            <input value={fundSearch} onChange={(e) => setFundSearch(e.target.value)}
+              placeholder="Search source, reference, note..."
+              className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" />
+            <select aria-label="Filter fund source" value={fundSourceFilter}
+              onChange={(e) => setFundSourceFilter(e.target.value)}
+              className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm">
+              <option value="all">All Sources</option>
+              {FUND_SOURCE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <select aria-label="Filter fund status" value={fundStatusFilter}
+              onChange={(e) => setFundStatusFilter(e.target.value)}
+              className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm">
+              <option value="all">All Statuses</option>
+              <option value="posted">Posted</option>
+              <option value="reversed">Reversed</option>
+            </select>
+          </div>
+          <div className="glass-card overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead><tr className="bg-slate-50/70 border-b border-slate-100">
+                  {['Date','Account','Source','Amount','Status','By','Action'].map((h) => (
+                    <th key={h} className="px-5 py-3.5 text-[10px] font-bold text-slate-400 uppercase tracking-widest">{h}</th>))}
+                </tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleFundAdditions.map((f) => (
+                    <tr key={f.id} className="hover:bg-slate-50/50">
+                      <td className="px-5 py-3.5 text-xs text-slate-500 whitespace-nowrap">
+                        {new Date(f.occurredAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      </td>
+                      <td className="px-5 py-3.5 font-semibold">{f.accountName || f.accountId}</td>
+                      <td className="px-5 py-3.5">
+                        <p className="font-semibold">{FUND_SOURCE_LABELS[f.sourceType]}</p>
+                        <p className="text-xs text-slate-400">{[f.sourceName, f.reference, f.note].filter(Boolean).join(' · ')}</p>
+                      </td>
+                      <td className="px-5 py-3.5 font-black text-emerald-600">+{formatCurrency(f.amount)}</td>
+                      <td className="px-5 py-3.5"><span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100">{f.status}</span></td>
+                      <td className="px-5 py-3.5 text-xs text-slate-500">{f.actorName || 'Admin'}</td>
+                      <td className="px-5 py-3.5 whitespace-nowrap">
+                        {f.status === 'posted' && (
+                          <>
+                            <button className="px-2 py-1 rounded-lg text-xs font-bold bg-violet-50 text-violet-700 mr-1"
+                              onClick={() => setModal({ kind: 'addFunds', accountId: f.accountId, editing: f })}>Edit</button>
+                            <button className="px-2 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 mr-1"
+                              onClick={async () => {
+                                const reason = window.prompt('Reason for reversing these funds?') || '';
+                                try { await reverseFundAddition(f.id, shopId, reason); await syncFinanceFromCloud(shopId); setFundReload((v) => v + 1); toast.success('Funds reversed'); }
+                                catch (e) { toast.error(friendlyError(e, 'Could not reverse funds.')); }
+                              }}>Reverse</button>
+                          </>
+                        )}
+                        <button className="px-2 py-1 rounded-lg text-xs font-bold bg-rose-50 text-rose-700"
+                          onClick={async () => {
+                            if (!window.confirm('Delete this fund entry? Posted money will be reversed first.')) return;
+                            try { await deleteFundAddition(f.id, shopId, 'deleted from Manage Cash'); await syncFinanceFromCloud(shopId); setFundReload((v) => v + 1); toast.success('Fund entry deleted'); }
+                            catch (e) { toast.error(friendlyError(e, 'Could not delete fund entry.')); }
+                          }}><Trash2 size={12} className="inline" /> Delete</button>
+                      </td>
+                    </tr>
+                  ))}
+                  {visibleFundAdditions.length === 0 && (
+                    <tr><td colSpan={7} className="px-5 py-10 text-center text-slate-400">No funds added yet. Use Add Funds for owner capital, other income, loans or customer advances.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Transaction History with Filters & Pagination */}
       <section className="space-y-4">
@@ -845,6 +972,16 @@ const ManageCash: React.FC = () => {
           initialAccountId={modal.accountId}
           actor={actor}
           onClose={() => setModal({ kind: 'none' })}
+        />
+      )}
+      {modal.kind === 'addFunds' && isAdmin && (
+        <AddFundsModal
+          shopId={shopId}
+          accounts={ownCashOnlineAccounts}
+          initialAccountId={modal.accountId}
+          editing={modal.editing}
+          onClose={() => setModal({ kind: 'none' })}
+          onSaved={() => { setFundReload((v) => v + 1); void syncFinanceFromCloud(shopId); }}
         />
       )}
       {modal.kind === 'reverseTx' && (
@@ -1458,6 +1595,83 @@ const PayoutModal: React.FC<{
           <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl bg-slate-100 font-bold text-xs uppercase text-slate-600">Cancel</button>
           <button type="submit" disabled={saving || exceedsBalance} className="flex-1 py-2.5 rounded-xl bg-amber-600 text-white font-bold text-xs uppercase disabled:opacity-50">
             {saving ? 'Saving...' : 'Confirm Payout'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+};
+
+
+const AddFundsModal: React.FC<{
+  shopId: string; accounts: FinanceAccountRow[]; initialAccountId?: string;
+  editing?: FundAddition; onClose: () => void; onSaved: () => void;
+}> = ({ shopId, accounts, initialAccountId, editing, onClose, onSaved }) => {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date());
+  const [accountId, setAccountId] = useState(editing?.accountId || initialAccountId || accounts[0]?.id || '');
+  const [amount, setAmount] = useState(editing ? String(editing.amount) : '');
+  const [date, setDate] = useState(editing ? editing.occurredAt.slice(0, 10) : today);
+  const [sourceType, setSourceType] = useState<FundSourceType>(editing?.sourceType || 'ownerCapital');
+  const [sourceName, setSourceName] = useState(editing?.sourceName || '');
+  const [reference, setReference] = useState(editing?.reference || '');
+  const [note, setNote] = useState(editing?.note || '');
+  const [saving, setSaving] = useState(false);
+  const treatment = fundAccountingTreatment(sourceType);
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Number(amount);
+    const problem = validateFundAddition({ amount: parsed, sourceType, sourceName, note });
+    if (problem) { toast.error(problem); return; }
+    setSaving(true);
+    try {
+      const input = {
+        id: editing?.id || newFinanceId(), shopId, accountId, amount: parsed,
+        sourceType, sourceName, reference, note,
+        occurredAt: new Date(`${date}T12:00:00+05:00`).toISOString(),
+      };
+      if (editing) await updateFundAddition(input); else await createFundAddition(input);
+      toast.success(editing ? 'Funds updated' : 'Funds added');
+      onSaved(); onClose();
+    } catch (error: unknown) {
+      toast.error(friendlyError(error, 'Could not add funds.'));
+    } finally { setSaving(false); }
+  };
+  const inputCls = 'mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm';
+  const labelCls = 'text-xs font-bold uppercase tracking-wider text-slate-500';
+  return (
+    <ModalShell title={editing ? 'Edit Added Funds' : 'Add Funds'} onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div><label className={labelCls}>Add to Account</label>
+          <select value={accountId} onChange={(e) => setAccountId(e.target.value)} className={inputCls}>
+            {accounts.map((a) => <option key={a.id} value={a.id}>
+              {a.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(a)]}
+              {isAdminOnlyFinanceAccount(a) ? ' · Owner/Admin only' : ''} ({formatCurrency(a.balance)})
+            </option>)}
+          </select></div>
+        <div className="grid grid-cols-2 gap-3">
+          <div><label className={labelCls}>Amount (Whole Rs)</label>
+            <input required type="number" min={1} step={1} inputMode="numeric" value={amount}
+              onChange={(e) => setAmount(e.target.value)} className={inputCls} /></div>
+          <div><label className={labelCls}>Date</label>
+            <input required type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputCls} /></div>
+        </div>
+        <div><label className={labelCls}>Source Type</label>
+          <select value={sourceType} onChange={(e) => setSourceType(e.target.value as FundSourceType)} className={inputCls}>
+            {FUND_SOURCE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+          <p className="text-xs text-slate-500 mt-1">{treatment.statement}: {treatment.section}</p></div>
+        <div><label className={labelCls}>Source Name / Person</label>
+          <input value={sourceName} onChange={(e) => setSourceName(e.target.value)}
+            placeholder="Owner / lender / customer name" className={inputCls} /></div>
+        <div><label className={labelCls}>Reference (optional)</label>
+          <input value={reference} onChange={(e) => setReference(e.target.value)}
+            placeholder="Bank reference / receipt no." className={inputCls} /></div>
+        <div><label className={labelCls}>Note{sourceType === 'other' ? ' (required)' : ' (optional)'}</label>
+          <textarea value={note} onChange={(e) => setNote(e.target.value)} className={inputCls} /></div>
+        <div className="flex gap-2 pt-2">
+          <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl bg-slate-100 font-bold text-xs uppercase text-slate-600">Cancel</button>
+          <button type="submit" disabled={saving || !accountId} className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-xs uppercase disabled:opacity-50">
+            {saving ? 'Saving...' : editing ? 'Save Funds' : 'Add Funds'}
           </button>
         </div>
       </form>
