@@ -983,6 +983,222 @@ export type Database = {
         }
         Relationships: []
       }
+      utility_bills: {
+        Row: {
+          actorName: string | null
+          actorRole: string | null
+          amount: number
+          baselineBefore: Json | null
+          billDate: string
+          createdAt: string
+          createdBy: string | null
+          currentReading: number
+          dueDate: string | null
+          estimatedAmount: number | null
+          estimatedUnits: number | null
+          id: string
+          meterId: string
+          nextBillDate: string | null
+          nextDueDate: string | null
+          notes: string | null
+          periodEnd: string
+          periodStart: string
+          previousReading: number
+          shopId: string
+          unitsBilled: number
+          updatedAt: string
+          vendorBillId: string | null
+        }
+        Insert: {
+          actorName?: string | null
+          actorRole?: string | null
+          amount: number
+          baselineBefore?: Json | null
+          billDate: string
+          createdAt?: string
+          createdBy?: string | null
+          currentReading: number
+          dueDate?: string | null
+          estimatedAmount?: number | null
+          estimatedUnits?: number | null
+          id: string
+          meterId: string
+          nextBillDate?: string | null
+          nextDueDate?: string | null
+          notes?: string | null
+          periodEnd: string
+          periodStart: string
+          previousReading: number
+          shopId: string
+          unitsBilled: number
+          updatedAt?: string
+          vendorBillId?: string | null
+        }
+        Update: {
+          actorName?: string | null
+          actorRole?: string | null
+          amount: number
+          baselineBefore?: Json | null
+          billDate: string
+          createdAt?: string
+          createdBy?: string | null
+          currentReading: number
+          dueDate?: string | null
+          estimatedAmount?: number | null
+          estimatedUnits?: number | null
+          id: string
+          meterId: string
+          nextBillDate?: string | null
+          nextDueDate?: string | null
+          notes?: string | null
+          periodEnd: string
+          periodStart: string
+          previousReading: number
+          shopId: string
+          unitsBilled: number
+          updatedAt?: string
+          vendorBillId?: string | null
+        }
+        Relationships: []
+      }
+      utility_meters: {
+        Row: {
+          actorName: string | null
+          actorRole: string | null
+          alertDailyUnits: number | null
+          billingCycleStartDate: string | null
+          createdAt: string
+          createdBy: string | null
+          effectiveRate: number
+          fixedCharges: number
+          flatRate: number
+          fuelAdjustmentPerUnit: number
+          id: string
+          isActive: boolean
+          lastBillDate: string | null
+          lastBilledReading: number
+          meterNumber: string | null
+          minimumBill: number
+          name: string
+          nextBillDate: string | null
+          nextDueDate: string | null
+          notes: string | null
+          otherCharges: number
+          providerName: string | null
+          shopId: string
+          slabs: Json
+          tariffMode: string
+          taxPercent: number
+          updatedAt: string
+          utilityType: string
+          vendorId: string | null
+        }
+        Insert: {
+          actorName?: string | null
+          actorRole?: string | null
+          alertDailyUnits?: number | null
+          billingCycleStartDate?: string | null
+          createdAt?: string
+          createdBy?: string | null
+          effectiveRate?: number
+          fixedCharges?: number
+          flatRate?: number
+          fuelAdjustmentPerUnit?: number
+          id: string
+          isActive?: boolean
+          lastBillDate?: string | null
+          lastBilledReading?: number
+          meterNumber?: string | null
+          minimumBill?: number
+          name: string
+          nextBillDate?: string | null
+          nextDueDate?: string | null
+          notes?: string | null
+          otherCharges?: number
+          providerName?: string | null
+          shopId: string
+          slabs?: Json
+          tariffMode?: string
+          taxPercent?: number
+          updatedAt?: string
+          utilityType?: string
+          vendorId?: string | null
+        }
+        Update: {
+          actorName?: string | null
+          actorRole?: string | null
+          alertDailyUnits?: number | null
+          billingCycleStartDate?: string | null
+          createdAt?: string
+          createdBy?: string | null
+          effectiveRate?: number
+          fixedCharges?: number
+          flatRate?: number
+          fuelAdjustmentPerUnit?: number
+          id: string
+          isActive?: boolean
+          lastBillDate?: string | null
+          lastBilledReading?: number
+          meterNumber?: string | null
+          minimumBill?: number
+          name: string
+          nextBillDate?: string | null
+          nextDueDate?: string | null
+          notes?: string | null
+          otherCharges?: number
+          providerName?: string | null
+          shopId: string
+          slabs?: Json
+          tariffMode?: string
+          taxPercent?: number
+          updatedAt?: string
+          utilityType?: string
+          vendorId?: string | null
+        }
+        Relationships: []
+      }
+      utility_readings: {
+        Row: {
+          actorName: string | null
+          actorRole: string | null
+          createdAt: string
+          createdBy: string | null
+          id: string
+          meterId: string
+          note: string | null
+          readingDate: string
+          readingValue: number
+          shopId: string
+          updatedAt: string
+        }
+        Insert: {
+          actorName?: string | null
+          actorRole?: string | null
+          createdAt?: string
+          createdBy?: string | null
+          id: string
+          meterId: string
+          note?: string | null
+          readingDate: string
+          readingValue: number
+          shopId: string
+          updatedAt?: string
+        }
+        Update: {
+          actorName?: string | null
+          actorRole?: string | null
+          createdAt?: string
+          createdBy?: string | null
+          id: string
+          meterId: string
+          note?: string | null
+          readingDate: string
+          readingValue: number
+          shopId: string
+          updatedAt?: string
+        }
+        Relationships: []
+      }
       users: {
         Row: {
           created_at: string | null
@@ -1291,6 +1507,111 @@ export type Database = {
       }
       verify_employee_code: {
         Args: { p_code: string; p_shop_id: string }
+        Returns: Json
+      }
+      delete_utility_actual_bill: {
+        Args: {
+          p_bill_id: string
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      delete_utility_meter: {
+        Args: {
+          p_meter_id: string
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      delete_utility_reading: {
+        Args: {
+          p_reading_id: string
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      record_utility_actual_bill: {
+        Args: {
+          p_amount?: number
+          p_bill_date: string
+          p_create_vendor_bill?: boolean
+          p_current_reading?: number
+          p_due_date?: string | null
+          p_estimated_amount?: number | null
+          p_estimated_units?: number | null
+          p_id: string
+          p_meter_id: string
+          p_next_bill_date?: string | null
+          p_next_due_date?: string | null
+          p_notes?: string | null
+          p_period_end: string
+          p_period_start: string
+          p_previous_reading?: number
+          p_shop_id: string
+          p_units_billed?: number | null
+        }
+        Returns: Json
+      }
+      record_utility_reading: {
+        Args: {
+          p_id: string
+          p_meter_id: string
+          p_note?: string | null
+          p_reading_date: string
+          p_reading_value: number
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      update_utility_actual_bill: {
+        Args: {
+          p_amount?: number
+          p_bill_date: string
+          p_create_vendor_bill?: boolean
+          p_current_reading?: number
+          p_due_date?: string | null
+          p_estimated_amount?: number | null
+          p_estimated_units?: number | null
+          p_id: string
+          p_meter_id: string
+          p_next_bill_date?: string | null
+          p_next_due_date?: string | null
+          p_notes?: string | null
+          p_period_end: string
+          p_period_start: string
+          p_previous_reading?: number
+          p_shop_id: string
+          p_units_billed?: number | null
+        }
+        Returns: Json
+      }
+      upsert_utility_meter: {
+        Args: {
+          p_alert_daily_units?: number | null
+          p_billing_cycle_start_date?: string | null
+          p_effective_rate?: number
+          p_fixed_charges?: number
+          p_flat_rate?: number
+          p_fuel_adjustment_per_unit?: number
+          p_id: string
+          p_is_active?: boolean
+          p_last_bill_date?: string | null
+          p_last_billed_reading?: number
+          p_meter_number?: string | null
+          p_minimum_bill?: number
+          p_name: string
+          p_next_bill_date?: string | null
+          p_next_due_date?: string | null
+          p_notes?: string | null
+          p_other_charges?: number
+          p_provider_name?: string | null
+          p_shop_id: string
+          p_slabs?: Json
+          p_tariff_mode?: string
+          p_tax_percent?: number
+          p_utility_type: string
+          p_vendor_id?: string | null
+        }
         Returns: Json
       }
       update_finance_account: {
