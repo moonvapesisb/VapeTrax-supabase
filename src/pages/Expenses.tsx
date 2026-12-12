@@ -182,8 +182,8 @@ const Expenses: React.FC = () => {
             <DollarSign size={24} />
           </div>
           <div>
-            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Expense Management</h1>
-            <p className="text-slate-500 text-sm">Track your operating costs and miscellaneous shop expenses</p>
+            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Bills &amp; Expense</h1>
+            <p className="text-slate-500 text-sm">Bills, vendors and shop expenses</p>
             {isCashier && <p className="text-slate-400 text-xs mt-0.5">{REASONS.editExpenses}</p>}
           </div>
         </div>
