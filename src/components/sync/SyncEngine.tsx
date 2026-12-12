@@ -216,7 +216,21 @@ const executeItemRpc = (item: SyncOperation) => {
         // New payloads carry class/scope. Old queued payloads predate
         // classification and were created as shared secondary banks, so
         // preserve that intent through v2 instead of silently shop-only.
-        return supabase.rpc('create_finance_account_v2', {
+        return p.p_access_scope != null
+          ? supabase.rpc('create_finance_account_v3', {
+              p_id: str(p.p_id),
+              p_shop_id: str(p.p_shop_id),
+              p_name: str(p.p_name),
+              p_type: str(p.p_type),
+              p_bank_name: optStr(p.p_bank_name),
+              p_account_number: optStr(p.p_account_number),
+              p_opening_balance: numVal(p.p_opening_balance, 0),
+              p_opening_tx_id: optStr(p.p_opening_tx_id),
+              p_account_class: optStr(p.p_account_class) ?? 'online',
+              p_share_scope: optStr(p.p_share_scope) ?? 'sharedLinked',
+              p_access_scope: optStr(p.p_access_scope) ?? 'allStaff',
+            })
+          : supabase.rpc('create_finance_account_v2', {
           p_id: str(p.p_id),
           p_shop_id: str(p.p_shop_id),
           p_name: str(p.p_name),
@@ -226,10 +240,20 @@ const executeItemRpc = (item: SyncOperation) => {
           p_opening_balance: numVal(p.p_opening_balance, 0),
           p_opening_tx_id: optStr(p.p_opening_tx_id),
           p_account_class: optStr(p.p_account_class) ?? 'online',
-          p_share_scope: optStr(p.p_share_scope) ?? 'sharedLinked',
-        });
+              p_share_scope: optStr(p.p_share_scope) ?? 'sharedLinked',
+            });
       case 'update_finance_account':
-        return p.p_account_class != null || p.p_share_scope != null
+        return p.p_access_scope != null
+          ? supabase.rpc('update_finance_account_v3', {
+              p_id: str(p.p_id),
+              p_name: str(p.p_name),
+              p_bank_name: optStr(p.p_bank_name),
+              p_account_number: optStr(p.p_account_number),
+              p_account_class: optStr(p.p_account_class),
+              p_share_scope: optStr(p.p_share_scope),
+              p_access_scope: optStr(p.p_access_scope),
+            })
+          : p.p_account_class != null || p.p_share_scope != null
           ? supabase.rpc('update_finance_account_v2', {
               p_id: str(p.p_id),
               p_name: str(p.p_name),
