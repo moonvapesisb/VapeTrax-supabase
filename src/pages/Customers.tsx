@@ -1,4 +1,4 @@
-﻿import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { 
   Users, 
   Search, 
@@ -14,6 +14,7 @@ import {
   History
 } from 'lucide-react';
 import { useData } from '../contexts/DataContext';
+import { useNavigate } from 'react-router-dom';
 import { formatCurrency, cn } from '../lib/utils';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
 import { supabase } from '../lib/supabase';
@@ -26,7 +27,6 @@ import { toDisplayDate } from '../lib/dates';
 import ConfirmBulkDeleteModal from '../components/ui/ConfirmBulkDeleteModal';
 import CustomerCreditHistoryModal from '../components/credits/CustomerCreditHistoryModal';
 import EmployeeCodeEntry from '../components/credits/EmployeeCodeEntry';
-import EmployeeAllowanceSetup from '../components/credits/EmployeeAllowanceSetup';
 import CustomerModal from '../components/customers/CustomerModal';
 import { announceDeleted } from '../lib/liveSync';
 import { friendlyError } from '../lib/errors';
@@ -88,7 +88,7 @@ const Customers: React.FC = () => {
   const [creditCustomerId, setCreditCustomerId] = useState<string | undefined>(undefined);
   const [showHistoryModal, setShowHistoryModal] = useState<any | null>(null);
   const [showCodeEntry, setShowCodeEntry] = useState(false);
-  const [showAllowanceSetup, setShowAllowanceSetup] = useState(false);
+  const navigate = useNavigate();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState('');
@@ -225,7 +225,7 @@ const Customers: React.FC = () => {
         <div className="flex items-center gap-3">
           {userRole === 'admin' && (
             <button
-              onClick={() => setShowAllowanceSetup(true)}
+              onClick={() => navigate('/employee-allowance')}
               className="flex items-center gap-2 px-6 py-3 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl transition-all shadow-lg shadow-violet-600/20 uppercase tracking-wider text-sm"
             >
               Employee Allowance Setup
@@ -463,14 +463,8 @@ const Customers: React.FC = () => {
       )}
       {showCodeEntry && (
         <EmployeeCodeEntry shopId={shopId} isAdmin={userRole === 'admin'}
-          onOpenSetup={() => { setShowCodeEntry(false); setShowAllowanceSetup(true); }}
+          onOpenSetup={() => { setShowCodeEntry(false); navigate('/employee-allowance'); }}
           onClose={() => setShowCodeEntry(false)} />
-      )}
-      {showAllowanceSetup && (
-        <EmployeeAllowanceSetup shopId={shopId} customers={customers}
-          isAdmin={userRole === 'admin'}
-          onCustomersChanged={refetchCustomers}
-          onClose={() => setShowAllowanceSetup(false)} />
       )}
       {showHistoryModal && (
         <CustomerCreditHistoryModal
