@@ -8,6 +8,16 @@ export type FinanceAccountRow = Database['public']['Tables']['finance_accounts']
 export type FinanceTransactionRow = Database['public']['Tables']['finance_transactions']['Row'];
 export type ExpenseRow = Database['public']['Tables']['expenses']['Row'];
 
+export interface LinkedShopFinanceAccountSummary {
+  id: string;
+  name: string;
+  type: string;
+  accountClass: string;
+  shareScope: string;
+  balance: number;
+  isOverdrawn: boolean;
+}
+
 export interface LinkedShopFinanceSummary {
   shopId: string;
   shopName: string;
@@ -16,6 +26,10 @@ export interface LinkedShopFinanceSummary {
   primaryOnlineBalance: number;
   primaryOnlineName: string;
   primaryOnlineOverdrawn: boolean;
+  accounts?: LinkedShopFinanceAccountSummary[];
+  cashOnlineTotal?: number;
+  otherCurrentAssetTotal?: number;
+  currentLiabilityTotal?: number;
   fetchedAt: string;
 }
 
@@ -51,7 +65,7 @@ export interface FinanceLocalRollback {
   addedAccount?: FinanceAccountRow;
   accountBackup?: Pick<
     FinanceAccountRow,
-    'id' | 'name' | 'bankName' | 'accountNumber' | 'isArchived' | 'archivedAt'
+    'id' | 'name' | 'bankName' | 'accountNumber' | 'accountClass' | 'shareScope' | 'isArchived' | 'archivedAt'
   >;
   addedExpenseId?: string;
   expenseBackup?: ExpenseRow;

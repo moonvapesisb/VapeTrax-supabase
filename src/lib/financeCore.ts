@@ -10,6 +10,8 @@ import type {
 } from './db';
 
 export type FinanceAccountType = 'shopCash' | 'primaryOnline' | 'secondaryBank';
+export type FinanceAccountClass = 'cash' | 'online' | 'otherCurrentAsset' | 'currentLiability';
+export type FinanceShareScope = 'shopOnly' | 'sharedLinked';
 
 export type FinanceTransactionType =
   | 'sale'
@@ -76,6 +78,54 @@ export const FINANCE_ACCOUNT_TYPE_LABELS: Readonly<Record<FinanceAccountType, st
   secondaryBank: 'Bank Account',
 };
 
+export const FINANCE_ACCOUNT_CLASS_LABELS: Readonly<Record<FinanceAccountClass, string>> = {
+  cash: 'Cash',
+  online: 'Online',
+  otherCurrentAsset: 'Other Current Asset',
+  currentLiability: 'Current Liability',
+};
+
+export const FINANCE_SHARE_SCOPE_LABELS: Readonly<Record<FinanceShareScope, string>> = {
+  shopOnly: 'Only this shop',
+  sharedLinked: 'Shared with linked shop',
+};
+
+type AccountClassFields = Pick<FinanceAccountRow, 'type' | 'name'> &
+  Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope'>>;
+
+/** Classification with fallback for rows cached before Muse SQL 9. */
+export function financeAccountClass(account: AccountClassFields): FinanceAccountClass {
+  const raw = String(account.accountClass || '');
+  if (raw === 'cash' || raw === 'online' || raw === 'otherCurrentAsset' || raw === 'currentLiability') {
+    return raw;
+  }
+  if (account.type === 'shopCash') return 'cash';
+  if (account.type === 'primaryOnline') return 'online';
+  if (/payable/i.test(account.name || '')) return 'currentLiability';
+  if (/receivable/i.test(account.name || '')) return 'otherCurrentAsset';
+  return 'online';
+}
+
+/** Sharing scope with fallback: old secondary accounts were shared. */
+export function financeShareScope(account: AccountClassFields): FinanceShareScope {
+  const raw = String(account.shareScope || '');
+  if (raw === 'shopOnly' || raw === 'sharedLinked') return raw;
+  return account.type === 'secondaryBank' ? 'sharedLinked' : 'shopOnly';
+}
+
+export function isCashOnlineAccount(account: AccountClassFields): boolean {
+  const cls = financeAccountClass(account);
+  return cls === 'cash' || cls === 'online';
+}
+
+/** Liability balances are stored negative; display the amount owed. */
+export function financeDisplayBalance(
+  account: AccountClassFields & Pick<FinanceAccountRow, 'balance'>,
+): number {
+  const bal = Math.round(Number(account.balance) || 0);
+  return financeAccountClass(account) === 'currentLiability' ? Math.abs(bal) : bal;
+}
+
 export const FINANCE_TX_TYPE_LABELS: Readonly<Record<FinanceTransactionType, string>> = {
   sale: 'Sale',
   saleReversal: 'Sale Reversal',
@@ -124,14 +174,19 @@ export function assertWholeRupees(
 
 /** True when an account has a negative balance or is flagged overdrawn. */
 export function isOverdrawn(
-  account: Pick<FinanceAccountRow, 'balance' | 'isOverdrawn'>,
+  account: Pick<FinanceAccountRow, 'balance' | 'isOverdrawn'> &
+    Partial<Pick<FinanceAccountRow, 'type' | 'name' | 'accountClass'>>,
 ): boolean {
+  if (account.type && financeAccountClass(account as AccountClassFields) === 'currentLiability') {
+    return Number(account.balance) > 0;
+  }
   return Boolean(account.isOverdrawn) || Number(account.balance) < 0;
 }
 
 /** Visibility rule matching server RLS: cashiers see only their shop's shopCash account. */
 export function canSeeFinanceAccount(
-  account: Pick<FinanceAccountRow, 'ownerShopId' | 'type'>,
+  account: Pick<FinanceAccountRow, 'ownerShopId' | 'type' | 'name'> &
+    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope'>>,
   shopId: string,
   isAdmin: boolean,
 ): boolean {
@@ -139,12 +194,14 @@ export function canSeeFinanceAccount(
   if (!isAdmin) {
     return account.ownerShopId === shopId && account.type === 'shopCash';
   }
-  return account.ownerShopId === shopId || account.type === 'secondaryBank';
+  return account.ownerShopId === shopId ||
+    (account.type === 'secondaryBank' && financeShareScope(account) === 'sharedLinked');
 }
 
 /** Write permission rule matching server checks (UI/Dexie guard before queueing). */
 export function canWriteFinanceAccount(
-  account: Pick<FinanceAccountRow, 'ownerShopId' | 'type' | 'isArchived'>,
+  account: Pick<FinanceAccountRow, 'ownerShopId' | 'type' | 'name' | 'isArchived'> &
+    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope'>>,
   shopId: string,
   isAdmin: boolean,
 ): boolean {
@@ -152,7 +209,18 @@ export function canWriteFinanceAccount(
   if (!isAdmin) {
     return account.ownerShopId === shopId && account.type === 'shopCash';
   }
-  return account.ownerShopId === shopId || account.type === 'secondaryBank';
+  return account.ownerShopId === shopId ||
+    (account.type === 'secondaryBank' && financeShareScope(account) === 'sharedLinked');
+}
+
+/** Expenses, bill payments and payouts may only leave Cash/Online accounts. */
+export function canPayFromFinanceAccount(
+  account: Pick<FinanceAccountRow, 'ownerShopId' | 'type' | 'name' | 'isArchived'> &
+    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope'>>,
+  shopId: string,
+  isAdmin: boolean,
+): boolean {
+  return canWriteFinanceAccount(account, shopId, isAdmin) && isCashOnlineAccount(account);
 }
 
 /** Derives an account's balance purely by summing its ledger transactions. */
@@ -221,8 +289,12 @@ export function reconcileFinanceAccounts(
 }
 
 /**
- * Computes combined cash, primary online, accessible secondary bank (deduped by id),
- * and read-only linked-shop cash+primary totals for dashboard/management cards.
+ * Cash + Online totals by owning shop. Other Current Assets (receivable)
+ * and Current Liabilities (payable) are reported separately and never
+ * included. Shared accounts are attributed to their owner shop, so a
+ * shared other-shop account is counted once in the other-shop total.
+ * Legacy linked summaries without an accounts array fall back to
+ * cash+primary plus visible shared accounts for that shop.
  */
 export function computeCombinedTotal(
   accounts: ReadonlyArray<FinanceAccountRow>,
@@ -235,11 +307,22 @@ export function computeCombinedTotal(
   accessibleBanks: number;
   linkedCashAndPrimary: number;
   combinedTotal: number;
+  ownShopCashOnlineTotal: number;
+  otherShopCashOnlineTotal: number;
+  bothShopsCashOnlineTotal: number;
+  ownOtherCurrentAssetTotal: number;
+  ownCurrentLiabilityTotal: number;
+  otherOtherCurrentAssetTotal: number;
+  otherCurrentLiabilityTotal: number;
 } {
   const seenIds = new Set<string>();
   let ownCash = 0;
   let ownPrimary = 0;
   let accessibleBanks = 0;
+  let ownShopCashOnlineTotal = 0;
+  let ownOtherCurrentAssetTotal = 0;
+  let ownCurrentLiabilityTotal = 0;
+  const visibleSharedOther: FinanceAccountRow[] = [];
 
   for (const acc of accounts) {
     if (acc.isArchived || seenIds.has(acc.id) || !canSeeFinanceAccount(acc, ownShopId, isAdmin)) {
@@ -247,33 +330,92 @@ export function computeCombinedTotal(
     }
     seenIds.add(acc.id);
     const bal = Math.round(Number(acc.balance) || 0);
-    if (acc.ownerShopId === ownShopId && acc.type === 'shopCash') {
-      ownCash += bal;
-    } else if (acc.ownerShopId === ownShopId && acc.type === 'primaryOnline') {
-      ownPrimary += bal;
-    } else if (acc.type === 'secondaryBank') {
+    const cls = financeAccountClass(acc);
+    if (acc.type === 'secondaryBank' && (cls === 'cash' || cls === 'online')) {
       accessibleBanks += bal;
     }
-  }
-
-  let linkedCashAndPrimary = 0;
-  if (isAdmin) {
-    const seenShops = new Set<string>();
-    for (const s of linkedSummaries) {
-      if (!s.shopId || s.shopId === ownShopId || seenShops.has(s.shopId)) continue;
-      seenShops.add(s.shopId);
-      linkedCashAndPrimary +=
-        Math.round(Number(s.shopCashBalance) || 0) +
-        Math.round(Number(s.primaryOnlineBalance) || 0);
+    if (acc.ownerShopId === ownShopId) {
+      if (acc.type === 'shopCash') ownCash += bal;
+      if (acc.type === 'primaryOnline') ownPrimary += bal;
+      if (cls === 'cash' || cls === 'online') ownShopCashOnlineTotal += bal;
+      else if (cls === 'otherCurrentAsset') ownOtherCurrentAssetTotal += bal;
+      else if (cls === 'currentLiability') ownCurrentLiabilityTotal += Math.abs(bal);
+    } else {
+      visibleSharedOther.push(acc);
     }
   }
 
+  let otherShopCashOnlineTotal = 0;
+  let otherOtherCurrentAssetTotal = 0;
+  let otherCurrentLiabilityTotal = 0;
+  const summarizedShops = new Set<string>();
+  if (isAdmin) {
+    for (const summary of linkedSummaries) {
+      if (!summary.shopId || summary.shopId === ownShopId || summarizedShops.has(summary.shopId)) continue;
+      summarizedShops.add(summary.shopId);
+      const summaryAccounts = Array.isArray(summary.accounts) ? summary.accounts : [];
+      if (summaryAccounts.length) {
+        const seenSummaryIds = new Set<string>();
+        for (const acc of summaryAccounts) {
+          if (!acc.id || seenSummaryIds.has(acc.id)) continue;
+          seenSummaryIds.add(acc.id);
+          const bal = Math.round(Number(acc.balance) || 0);
+          const cls = financeAccountClass({
+            type: acc.type,
+            name: acc.name,
+            accountClass: acc.accountClass,
+            shareScope: acc.shareScope,
+          });
+          if (cls === 'cash' || cls === 'online') otherShopCashOnlineTotal += bal;
+          else if (cls === 'otherCurrentAsset') otherOtherCurrentAssetTotal += bal;
+          else if (cls === 'currentLiability') otherCurrentLiabilityTotal += Math.abs(bal);
+        }
+      } else if (
+        summary.cashOnlineTotal != null ||
+        summary.otherCurrentAssetTotal != null ||
+        summary.currentLiabilityTotal != null
+      ) {
+        otherShopCashOnlineTotal += Math.round(Number(summary.cashOnlineTotal) || 0);
+        otherOtherCurrentAssetTotal += Math.round(Number(summary.otherCurrentAssetTotal) || 0);
+        otherCurrentLiabilityTotal += Math.abs(Math.round(Number(summary.currentLiabilityTotal) || 0));
+      } else {
+        otherShopCashOnlineTotal +=
+          Math.round(Number(summary.shopCashBalance) || 0) +
+          Math.round(Number(summary.primaryOnlineBalance) || 0);
+        for (const acc of visibleSharedOther.filter((a) => a.ownerShopId === summary.shopId)) {
+          const bal = Math.round(Number(acc.balance) || 0);
+          const cls = financeAccountClass(acc);
+          if (cls === 'cash' || cls === 'online') otherShopCashOnlineTotal += bal;
+          else if (cls === 'otherCurrentAsset') otherOtherCurrentAssetTotal += bal;
+          else if (cls === 'currentLiability') otherCurrentLiabilityTotal += Math.abs(bal);
+        }
+      }
+    }
+    // Shared accounts visible locally but with no summary snapshot yet.
+    for (const acc of visibleSharedOther) {
+      if (summarizedShops.has(acc.ownerShopId)) continue;
+      const bal = Math.round(Number(acc.balance) || 0);
+      const cls = financeAccountClass(acc);
+      if (cls === 'cash' || cls === 'online') otherShopCashOnlineTotal += bal;
+      else if (cls === 'otherCurrentAsset') otherOtherCurrentAssetTotal += bal;
+      else if (cls === 'currentLiability') otherCurrentLiabilityTotal += Math.abs(bal);
+    }
+  }
+
+  const bothShopsCashOnlineTotal = ownShopCashOnlineTotal + otherShopCashOnlineTotal;
   return {
     ownCash,
     ownPrimary,
     accessibleBanks,
-    linkedCashAndPrimary,
-    combinedTotal: ownCash + ownPrimary + accessibleBanks + linkedCashAndPrimary,
+    linkedCashAndPrimary: otherShopCashOnlineTotal,
+    combinedTotal: bothShopsCashOnlineTotal,
+    ownShopCashOnlineTotal,
+    otherShopCashOnlineTotal,
+    bothShopsCashOnlineTotal,
+    ownOtherCurrentAssetTotal,
+    ownCurrentLiabilityTotal,
+    otherOtherCurrentAssetTotal,
+    otherCurrentLiabilityTotal,
   };
 }
 
@@ -282,6 +424,7 @@ export interface VisibleFinanceSummary {
   activeAccounts: FinanceAccountRow[];
   archivedAccounts: FinanceAccountRow[];
   writableAccounts: FinanceAccountRow[];
+  payableAccounts: FinanceAccountRow[];
   accessibleBanks: FinanceAccountRow[];
   ownCashAccount?: FinanceAccountRow;
   ownPrimaryAccount?: FinanceAccountRow;
@@ -348,7 +491,10 @@ export function summarizeVisibleFinanceView(params: {
     activeAccounts,
     archivedAccounts,
     writableAccounts,
-    accessibleBanks: activeAccounts.filter((a) => a.type === 'secondaryBank'),
+    payableAccounts: writableAccounts.filter((a) => isCashOnlineAccount(a)),
+    accessibleBanks: activeAccounts.filter(
+      (a) => a.type === 'secondaryBank' && isCashOnlineAccount(a),
+    ),
     ownCashAccount: activeAccounts.find((a) => a.ownerShopId === shopId && a.type === 'shopCash'),
     ownPrimaryAccount: activeAccounts.find((a) => a.ownerShopId === shopId && a.type === 'primaryOnline'),
     linkedSummaries: scopedLinkedSummaries,
@@ -538,6 +684,8 @@ export async function revertOptimisticLocalOp(
           name: rb.accountBackup.name,
           bankName: rb.accountBackup.bankName,
           accountNumber: rb.accountBackup.accountNumber,
+          accountClass: rb.accountBackup.accountClass,
+          shareScope: rb.accountBackup.shareScope,
           isArchived: rb.accountBackup.isArchived,
           archivedAt: rb.accountBackup.archivedAt,
         }]);
@@ -600,6 +748,8 @@ export async function reapplyOptimisticLocalOp(
           name: String(op.payload.p_name ?? acc.name),
           bankName: (op.payload.p_bank_name as string | null) ?? null,
           accountNumber: (op.payload.p_account_number as string | null) ?? null,
+          accountClass: (op.payload.p_account_class as string | null) ?? acc.accountClass,
+          shareScope: (op.payload.p_share_scope as string | null) ?? acc.shareScope,
         }]);
       }
     } else if (rb.accountBackup && op.type === 'archive_finance_account') {

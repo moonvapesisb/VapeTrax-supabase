@@ -1703,7 +1703,7 @@ export async function executeAgentTool(
         }));
         return {
           ok: true,
-          summary: `Loaded ${mappedAccounts.length} financial accounts (combined total: Rs ${view.combinedTotals.combinedTotal})`,
+          summary: `Loaded ${mappedAccounts.length} financial accounts (both-shops cash + online total: Rs ${view.combinedTotals.combinedTotal})`,
           data: {
             accounts: mappedAccounts,
             combinedTotals: view.combinedTotals,

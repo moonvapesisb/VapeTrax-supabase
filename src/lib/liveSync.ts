@@ -924,6 +924,10 @@ async function applyFinanceAccountLiveEvent(
   }
   if (!row?.id) return;
   if (sharedBankOnly && row.type !== 'secondaryBank') return;
+  if (sharedBankOnly && row.shareScope && row.shareScope !== 'sharedLinked') {
+    await db.financeAccounts.delete(String(row.id));
+    return;
+  }
 
   await db.transaction('rw', [db.financeAccounts, db.syncQueue], async () => {
     const ops = await db.syncQueue.where('status').equals('pending').toArray();
@@ -949,8 +953,9 @@ async function applyFinanceTxLiveEvent(
   if (sharedBankOnly) {
     const acc = await db.financeAccounts.get(row.accountId);
     if (acc && acc.type !== 'secondaryBank') return;
+    if (acc?.shareScope && acc.shareScope !== 'sharedLinked') return;
     if (!acc) {
-      // A shared secondaryBank tx arrived before its account was cached locally.
+      // A shared-linked secondary tx arrived before its account was cached locally.
       void syncFinanceFromCloud(state.shopId, { isAdmin: state.isAdmin ?? undefined });
     }
   }

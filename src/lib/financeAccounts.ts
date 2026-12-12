@@ -13,9 +13,16 @@ import {
 import {
   adjustAccountBalancesInStore,
   assertWholeRupees,
+  canPayFromFinanceAccount,
   canReverseFinanceTransaction,
   canSeeFinanceAccount,
   canWriteFinanceAccount,
+  financeAccountClass,
+  financeDisplayBalance,
+  financeShareScope,
+  FINANCE_ACCOUNT_CLASS_LABELS,
+  FINANCE_SHARE_SCOPE_LABELS,
+  isCashOnlineAccount,
   computeCombinedTotal,
   deriveAccountBalance,
   FINANCE_ACCOUNT_TYPE_LABELS,
@@ -30,7 +37,9 @@ import {
   summarizeVisibleFinanceView,
   transferFundsInStore,
   type ActorMeta,
+  type FinanceAccountClass,
   type FinanceAccountType,
+  type FinanceShareScope,
   type FinanceDirection,
   type FinanceLocalStore,
   type FinanceReconciliationMismatch,
@@ -42,9 +51,16 @@ import {
 export {
   assertWholeRupees,
   buildOptimisticCheckoutLedger,
+  canPayFromFinanceAccount,
   canReverseFinanceTransaction,
   canSeeFinanceAccount,
   canWriteFinanceAccount,
+  financeAccountClass,
+  financeDisplayBalance,
+  financeShareScope,
+  FINANCE_ACCOUNT_CLASS_LABELS,
+  FINANCE_SHARE_SCOPE_LABELS,
+  isCashOnlineAccount,
   computeCombinedTotal,
   deriveAccountBalance,
   FINANCE_ACCOUNT_TYPE_LABELS,
@@ -55,7 +71,9 @@ export {
   reconcileFinanceAccounts,
   summarizeVisibleFinanceView,
   type ActorMeta,
+  type FinanceAccountClass,
   type FinanceAccountType,
+  type FinanceShareScope,
   type FinanceDirection,
   type FinanceLocalStore,
   type FinanceReconciliationMismatch,
@@ -167,6 +185,24 @@ export async function fetchLinkedShopsFinanceSummary(
       primaryOnlineBalance: Math.round(Number(item.primaryOnlineBalance) || 0),
       primaryOnlineName: String(item.primaryOnlineName ?? 'Primary Online'),
       primaryOnlineOverdrawn: Boolean(item.primaryOnlineOverdrawn),
+      accounts: Array.isArray(item.accounts)
+        ? (item.accounts as Record<string, unknown>[]).map((acc) => ({
+            id: String(acc.id ?? ''),
+            name: String(acc.name ?? 'Account'),
+            type: String(acc.type ?? 'secondaryBank'),
+            accountClass: String(acc.accountClass ?? ''),
+            shareScope: String(acc.shareScope ?? ''),
+            balance: Math.round(Number(acc.balance) || 0),
+            isOverdrawn: Boolean(acc.isOverdrawn),
+          })).filter((acc) => Boolean(acc.id))
+        : undefined,
+      cashOnlineTotal: item.cashOnlineTotal == null ? undefined : Math.round(Number(item.cashOnlineTotal) || 0),
+      otherCurrentAssetTotal: item.otherCurrentAssetTotal == null
+        ? undefined
+        : Math.round(Number(item.otherCurrentAssetTotal) || 0),
+      currentLiabilityTotal: item.currentLiabilityTotal == null
+        ? undefined
+        : Math.abs(Math.round(Number(item.currentLiabilityTotal) || 0)),
       fetchedAt,
     };
   }).filter((row) => Boolean(row.shopId) && row.shopId !== ownShopId);
@@ -186,6 +222,8 @@ export async function createSecondaryBankAccount(params: {
   bankName?: string | null;
   accountNumber?: string | null;
   openingBalance?: number;
+  accountClass?: FinanceAccountClass;
+  shareScope?: FinanceShareScope;
   actor: ActorMeta;
 }): Promise<{ accountId: string; queueId: number }> {
   const trimmedName = params.name.trim();
@@ -200,6 +238,10 @@ export async function createSecondaryBankAccount(params: {
   const now = new Date().toISOString();
   const bankName = params.bankName?.trim() || null;
   const accountNumber = params.accountNumber?.trim() || null;
+  const accountClass = params.accountClass ?? 'online';
+  const shareScope = params.shareScope ?? 'shopOnly';
+  const openingDirection = accountClass === 'currentLiability' ? 'out' : 'in';
+  const openingSigned = openingDirection === 'out' ? -openAmt : openAmt;
 
   const newAccount: FinanceAccountRow = {
     id: accountId,
@@ -207,10 +249,12 @@ export async function createSecondaryBankAccount(params: {
     ownerShopId: params.shopId,
     name: trimmedName,
     type: 'secondaryBank',
+    accountClass,
+    shareScope,
     bankName,
     accountNumber,
-    balance: openAmt,
-    isOverdrawn: false,
+    balance: openingSigned,
+    isOverdrawn: openingSigned < 0,
     isArchived: false,
     archivedAt: null,
     createdAt: now,
@@ -227,12 +271,14 @@ export async function createSecondaryBankAccount(params: {
       accountId,
       counterpartyAccountId: null,
       type: 'opening',
-      direction: 'in',
+      direction: openingDirection,
       amount: openAmt,
       transferId: null,
       category: null,
       paidTo: null,
-      description: `Opening balance: ${trimmedName}`,
+      description: accountClass === 'currentLiability'
+        ? `Opening amount owed: ${trimmedName}`
+        : `Opening balance: ${trimmedName}`,
       notes: null,
       referenceId: accountId,
       referenceType: 'opening',
@@ -243,7 +289,7 @@ export async function createSecondaryBankAccount(params: {
       createdAt: now,
       updatedAt: now,
     });
-    txEffects.push({ txId: openingTxId, accountId, direction: 'in', amount: openAmt });
+    txEffects.push({ txId: openingTxId, accountId, direction: openingDirection, amount: openAmt });
   }
 
   let queueId = 0;
@@ -264,6 +310,8 @@ export async function createSecondaryBankAccount(params: {
           p_account_number: accountNumber,
           p_opening_balance: openAmt,
           p_opening_tx_id: openingTxId,
+          p_account_class: accountClass,
+          p_share_scope: shareScope,
         },
         localRollback: {
           addedAccount: { ...newAccount, balance: 0, isOverdrawn: false },
@@ -287,6 +335,8 @@ export async function updateFinanceAccountDetails(params: {
   name: string;
   bankName?: string | null;
   accountNumber?: string | null;
+  accountClass?: FinanceAccountClass;
+  shareScope?: FinanceShareScope;
 }): Promise<number> {
   const trimmedName = params.name.trim();
   if (!trimmedName) throw new Error('Account name is required.');
@@ -301,11 +351,33 @@ export async function updateFinanceAccountDetails(params: {
     if (existing.ownerShopId !== params.shopId) {
       throw new Error('Only the owning shop admin can edit this account.');
     }
+    const currentClass = financeAccountClass(existing);
+    const currentScope = financeShareScope(existing);
+    const nextClass = existing.type === 'secondaryBank'
+      ? (params.accountClass ?? currentClass)
+      : currentClass;
+    const nextScope = existing.type === 'secondaryBank'
+      ? (params.shareScope ?? currentScope)
+      : 'shopOnly';
+    if (existing.type !== 'secondaryBank' &&
+        ((params.accountClass && params.accountClass !== currentClass) ||
+         (params.shareScope && params.shareScope !== 'shopOnly'))) {
+      throw new Error('Shop Cash and Primary Online classification and scope are fixed.');
+    }
+    if (nextClass !== currentClass &&
+        (nextClass === 'currentLiability' || currentClass === 'currentLiability') &&
+        Math.round(Number(existing.balance) || 0) !== 0) {
+      throw new Error(
+        'Settle this account to zero before changing it to or from Current Liability, so the balance sign is not corrupted.',
+      );
+    }
 
     await db.financeAccounts.update(params.accountId, {
       name: trimmedName,
       bankName,
       accountNumber,
+      accountClass: nextClass,
+      shareScope: nextScope,
       updatedAt: now,
     });
 
@@ -317,6 +389,8 @@ export async function updateFinanceAccountDetails(params: {
         p_name: trimmedName,
         p_bank_name: bankName,
         p_account_number: accountNumber,
+        p_account_class: nextClass,
+        p_share_scope: nextScope,
       },
       localRollback: {
         accountBackup: {
@@ -324,6 +398,8 @@ export async function updateFinanceAccountDetails(params: {
           name: existing.name,
           bankName: existing.bankName,
           accountNumber: existing.accountNumber,
+          accountClass: existing.accountClass,
+          shareScope: existing.shareScope,
           isArchived: existing.isArchived,
           archivedAt: existing.archivedAt,
         },
@@ -376,6 +452,8 @@ export async function archiveFinanceAccount(params: {
           name: existing.name,
           bankName: existing.bankName,
           accountNumber: existing.accountNumber,
+          accountClass: existing.accountClass,
+          shareScope: existing.shareScope,
           isArchived: existing.isArchived,
           archivedAt: existing.archivedAt,
         },
@@ -415,6 +493,7 @@ export async function recordOpeningBalance(params: {
         throw new Error('You do not have permission to write to this account.');
       }
 
+      const openingDirection = financeAccountClass(acc) === 'currentLiability' ? 'out' : 'in';
       const tx: FinanceTransactionRow = {
         id: txId,
         shopId: params.shopId,
@@ -422,12 +501,14 @@ export async function recordOpeningBalance(params: {
         accountId: acc.id,
         counterpartyAccountId: null,
         type: 'opening',
-        direction: 'in',
+        direction: openingDirection,
         amount,
         transferId: null,
         category: null,
         paidTo: null,
-        description: `Opening balance: ${acc.name}`,
+        description: openingDirection === 'out'
+          ? `Opening amount owed: ${acc.name}`
+          : `Opening balance: ${acc.name}`,
         notes,
         referenceId: txId,
         referenceType: 'opening',
@@ -439,7 +520,7 @@ export async function recordOpeningBalance(params: {
         updatedAt: now,
       };
       const effects: FinanceTxRollbackEffect[] = [
-        { txId, accountId: acc.id, direction: 'in', amount },
+        { txId, accountId: acc.id, direction: openingDirection, amount },
       ];
 
       await db.financeTransactions.put(tx);
@@ -508,8 +589,8 @@ export async function recordPayout(params: {
     async () => {
       const acc = await db.financeAccounts.get(params.accountId);
       if (!acc || acc.isArchived) throw new Error('Source account not found or archived.');
-      if (!canWriteFinanceAccount(acc, params.shopId, params.actor.actorRole === 'admin')) {
-        throw new Error('You cannot pay out from the selected account.');
+      if (!canPayFromFinanceAccount(acc, params.shopId, params.actor.actorRole === 'admin')) {
+        throw new Error('Payouts can only be paid from Cash or Online accounts.');
       }
       const available = Math.round(Number(acc.balance) || 0);
       if (amount > available) {
@@ -596,8 +677,8 @@ export async function recordExpenseWithAccount(params: {
     async () => {
       const acc = await db.financeAccounts.get(params.accountId);
       if (!acc || acc.isArchived) throw new Error('Payment account not found or archived.');
-      if (!canWriteFinanceAccount(acc, params.shopId, params.actor.actorRole === 'admin')) {
-        throw new Error('You cannot pay expenses from the selected account.');
+      if (!canPayFromFinanceAccount(acc, params.shopId, params.actor.actorRole === 'admin')) {
+        throw new Error('Expenses can only be paid from Cash or Online accounts.');
       }
       const available = Math.round(Number(acc.balance) || 0);
       if (amount > available) {
@@ -760,8 +841,8 @@ export async function updateExpenseWithAccount(params: {
         if (!targetAcc || targetAcc.isArchived) {
           throw new Error('Target payment account not found or archived.');
         }
-        if (!canWriteFinanceAccount(targetAcc, params.shopId, params.actor.actorRole === 'admin')) {
-          throw new Error('You cannot assign expenses to the selected account.');
+        if (!canPayFromFinanceAccount(targetAcc, params.shopId, params.actor.actorRole === 'admin')) {
+          throw new Error('Expenses can only be assigned to Cash or Online accounts.');
         }
         const effectiveAvailable =
           Math.round(Number(targetAcc.balance) || 0) +

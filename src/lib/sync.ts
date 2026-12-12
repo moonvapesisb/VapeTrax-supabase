@@ -405,7 +405,7 @@ let financeSyncInFlight: Promise<boolean> | null = null;
 
 /**
  * Full ledger sync to Dexie for every visible finance account (own + directly linked
- * shops' shared secondaryBank accounts), all visible finance transactions, shop expenses,
+ * shops' shared-linked secondary accounts), all visible finance transactions, shop expenses,
  * and (for admins) linked-shop cash/primary summary snapshots, plus reconciliation checks.
  */
 export function syncFinanceFromCloud(
@@ -508,6 +508,8 @@ async function runFinanceSync(shopId: string, explicitIsAdmin?: boolean): Promis
                 name: String(op.payload.p_name ?? current.name),
                 bankName: (op.payload.p_bank_name as string | null) ?? null,
                 accountNumber: (op.payload.p_account_number as string | null) ?? null,
+                accountClass: (op.payload.p_account_class as string | null) ?? current.accountClass,
+                shareScope: (op.payload.p_share_scope as string | null) ?? current.shareScope,
               });
             }
           } else if (rb.accountBackup && op.type === 'archive_finance_account') {
