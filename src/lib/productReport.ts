@@ -201,6 +201,47 @@ export interface ProductMovementEntry {
   referenceId: string | null;
 }
 
+/** Stock Movements UI bounds: render a page at a time, fetch a capped set. */
+export const PRODUCT_MOVEMENT_PAGE_SIZE = 100;
+export const PRODUCT_MOVEMENT_FETCH_LIMIT = 500;
+
+/**
+ * Stable primitive key for one movements request. The fetch effect must
+ * depend on primitives like this — never on the loading flag or on a
+ * derived row object — or setting loading re-runs the effect, its cleanup
+ * cancels the in-flight fetch, and the spinner never clears.
+ */
+export function productMovementRequestKey(
+  shopId: string | null,
+  productId: string | null,
+  startDate: string,
+  endDate: string,
+  reloadKey: number,
+): string {
+  return [shopId || '', productId || '', startDate, endDate, reloadKey].join('|');
+}
+
+/** Reject with a clear message instead of spinning forever on a hung query. */
+export async function withProductMovementTimeout<T>(
+  promise: PromiseLike<T>,
+  timeoutMs = 20000,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Stock movements timed out. Check internet and retry.')),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 const num = (value: unknown): number => {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
