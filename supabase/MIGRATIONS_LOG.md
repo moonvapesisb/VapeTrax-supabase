@@ -9,6 +9,7 @@ Applied in filename order in the Supabase SQL Editor.
 - `20261127100000_cash_and_bank_management.sql` — Applied 2026-11-27. Cash & Bank Account Management ledger, RLS, and RPCs.
 - `20261212090000_muse_finance_account_classes.sql` — Muse SQL 9, applied live 2026-12-12. Never run `20261212090000_muse_finance_account_classes.sql` again once Muse SQL 10 is applied (it would remove counterpartyShopId from the linked finance summary).
 - `20261212100000_muse_stock_transfer_receivable_payable.sql` — Muse SQL 10, NOT RUN YET. Stock transfer auto receivable/payable at last purchase price.
+- `20261212110000_muse_day_end_cash_reconciliation.sql` — Muse SQL 11, NOT RUN YET. Account Reconciliation: day-end cash reconciliation + customer cash exchange. Run after Muse SQL 10, before the Account Reconciliation UI deploy.
 
 ## Known Limitations (Cash & Bank Module)
 
