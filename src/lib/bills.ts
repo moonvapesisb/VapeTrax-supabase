@@ -29,6 +29,10 @@ export interface RecurringBillRow {
   description: string; amount: number; frequency: 'monthly' | 'weekly';
   dueDay: number | null; nextDueDate: string; isActive: boolean;
 }
+export interface BillItemRow {
+  id: string; shopId: string; productId: string; productName: string;
+  units: number; unitPrice: number; lineTotal: number;
+}
 export interface VendorExpenseRow {
   id: string; shopId: string; vendorId: string | null; category: string | null;
   description: string | null; amount: number; expenseDate: string | null;
@@ -200,6 +204,76 @@ export async function fetchInventoryExpenseIds(shopId: string): Promise<Set<stri
   if (error) throw error;
   return new Set((data ?? []).map((r: { expenseId: string }) => r.expenseId));
 }
+
+/** Item lines of one inventory bill (for the edit form). */
+export async function fetchBillItems(billId: string): Promise<BillItemRow[]> {
+  const { data, error } = await (supabase as any)
+    .from('bill_items').select('*').eq('billId', billId).order('createdAt');
+  if (error) throw error;
+  return data ?? [];
+}
+
+/** Item lines of one inventory purchase expense (for the edit form). */
+export async function fetchExpenseItems(expenseId: string): Promise<BillItemRow[]> {
+  const { data, error } = await (supabase as any)
+    .from('expense_items').select('*').eq('expenseId', expenseId).order('createdAt');
+  if (error) throw error;
+  return data ?? [];
+}
+
+/**
+ * Edit a bill. ADMIN ONLY (database rejects cashiers).
+ * Simple bill: amount editable. Inventory bill: item lines editable,
+ * amount comes from the lines; old stock is reversed and new stock
+ * applied in one transaction, or edit blocks naming the product
+ * whose stock was already sold/opened. New amount cannot go below
+ * what is already paid, and the vendor cannot change once a payment
+ * exists — reverse the payment first. Editing a recurring-generated
+ * bill changes that bill only, never the template.
+ */
+export const updateBill = (p: {
+  shopId: string; billId: string; vendorId: string;
+  category: string; description: string; amount?: number;
+  billDate?: string; dueDate?: string | null; items?: BillItemInput[];
+}) => rpc('update_bill', {
+  p_bill_id: p.billId, p_shop_id: p.shopId, p_vendor_id: p.vendorId,
+  p_category: p.category, p_description: p.description,
+  p_amount: p.amount ?? null, p_bill_date: p.billDate ?? null,
+  p_due_date: p.dueDate ?? null, p_items: p.items ?? null,
+  p_edit_id: newBillId(),
+});
+
+/**
+ * Edit a recurring template. ADMIN ONLY. Bills already generated
+ * stay unchanged; the next generated bill uses the new values.
+ */
+export const updateRecurringBill = (p: {
+  shopId: string; id: string; vendorId: string; category: string;
+  description: string; amount: number; frequency: 'monthly' | 'weekly';
+  dueDay?: number | null; nextDueDate: string;
+}) => rpc('update_recurring_bill', {
+  p_id: p.id, p_shop_id: p.shopId, p_vendor_id: p.vendorId,
+  p_category: p.category, p_description: p.description, p_amount: p.amount,
+  p_frequency: p.frequency, p_due_day: p.dueDay ?? null,
+  p_next_due_date: p.nextDueDate,
+});
+
+/**
+ * Edit a paid inventory purchase expense. ADMIN ONLY, online only
+ * (like its delete): stock delta reverse+reapply and account
+ * reversal+new debit happen in one database transaction, or edit
+ * blocks naming the product whose stock was already sold/opened.
+ */
+export const updatePaidInventoryExpense = (p: {
+  shopId: string; expenseId: string; vendorId: string; category: string;
+  description: string; expenseDate?: string; accountId: string;
+  items: BillItemInput[];
+}) => rpc('update_paid_inventory_expense', {
+  p_expense_id: p.expenseId, p_shop_id: p.shopId, p_vendor_id: p.vendorId,
+  p_category: p.category, p_description: p.description,
+  p_expense_date: p.expenseDate ?? null, p_account_id: p.accountId,
+  p_items: p.items, p_edit_id: newBillId(),
+});
 
 export const billBalance = (b: BillRow): number =>
   Math.max(0, Number(b.amount) - Number(b.amountPaid));

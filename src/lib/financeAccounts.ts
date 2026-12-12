@@ -690,6 +690,8 @@ export async function updateExpenseWithAccount(params: {
   amount: number;
   expenseDate: string;
   accountId: string | null;
+  /** Undefined keeps the current vendor; null clears it. */
+  vendorId?: string | null;
   actor: ActorMeta;
   existingExpense?: ExpenseRow;
 }): Promise<number> {
@@ -809,6 +811,9 @@ export async function updateExpenseWithAccount(params: {
         amount,
         expenseDate: expDate,
         paidFromAccountId: targetAccId,
+        vendorId: params.vendorId === undefined
+          ? existing.vendorId ?? null
+          : params.vendorId,
         actorName: params.actor.actorName,
         actorRole: params.actor.actorRole,
         updatedAt: now,
@@ -830,6 +835,8 @@ export async function updateExpenseWithAccount(params: {
           p_account_id: targetAccId,
           p_rev_tx_id: revTxId,
           p_new_tx_id: newTxId,
+          p_vendor_id: params.vendorId ?? null,
+          p_vendor_set: params.vendorId !== undefined,
         },
         localRollback: {
           expenseBackup: existing,

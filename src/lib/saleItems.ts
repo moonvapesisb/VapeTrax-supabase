@@ -1,0 +1,193 @@
+/** Pure helpers: sale item lines + credit/customer usage aggregation.
+ * Sale items live as JSON on the sale row: {productId, productName, category,
+ * quantity, unitPrice, totalPrice, saleType: regular|refill|full_bottle,
+ * refillAmount (ml per refill), bottleSize (ml)}. Credit sales link to a
+ * customer via sales.customerId; manual credit rows (credits table) carry no
+ * item detail, so item usage is derived from credit/split sales. */
+
+export interface SaleItemLine {
+  productId: string | null;
+  name: string;
+  /** Product category when stored on the item (coil/device/e-liquid); older
+   * receipts may not carry it — callers fall back to product lookup/name. */
+  category: string | null;
+  saleType: string;
+  quantity: number;
+  refillAmount: number | null;
+  bottleSize: number | null;
+  unitPrice: number;
+  lineTotal: number;
+  /** ml consumed (refill/full bottle), else null. */
+  ml: number | null;
+  qtyLabel: string;
+}
+
+const num = (v: any): number => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+export function parseSaleItems(items: any): any[] {
+  if (Array.isArray(items)) return items;
+  if (typeof items === 'string') {
+    try { const p = JSON.parse(items); return Array.isArray(p) ? p : []; } catch { return []; }
+  }
+  return [];
+}
+
+export function saleItemLines(items: any): SaleItemLine[] {
+  return parseSaleItems(items).map((it: any) => {
+    const quantity = num(it?.quantity) || 1;
+    const unitPrice = num(it?.unitPrice ?? it?.price);
+    const lineTotal = it?.totalPrice != null ? num(it.totalPrice) : round2(unitPrice * quantity);
+    const saleType = String(it?.saleType || 'regular');
+    const refillAmount = it?.refillAmount != null ? num(it.refillAmount) : null;
+    const bottleSize = it?.bottleSize != null ? num(it.bottleSize) : null;
+    let ml: number | null = null;
+    let qtyLabel = `${quantity} pc`;
+    if (saleType === 'refill' && refillAmount) {
+      ml = round2(refillAmount * quantity);
+      qtyLabel = quantity > 1 ? `${refillAmount}ml x ${quantity} (${ml}ml)` : `${ml}ml refill`;
+    } else if (saleType === 'full_bottle') {
+      ml = bottleSize ? round2(bottleSize * quantity) : null;
+      qtyLabel = `${quantity} bottle${quantity > 1 ? 's' : ''}${bottleSize ? ` (${bottleSize}ml)` : ''}`;
+    }
+    return {
+      productId: it?.productId ? String(it.productId) : null,
+      name: String(it?.productName || it?.name || 'Item'),
+      category: it?.category ? String(it.category) : null,
+      saleType, quantity, refillAmount, bottleSize,
+      unitPrice, lineTotal, ml, qtyLabel,
+    };
+  });
+}
+
+export function parseSplit(splitAmounts: any): { cash: number; online: number; credit: number } {
+  let s = splitAmounts;
+  if (typeof s === 'string') { try { s = JSON.parse(s); } catch { s = null; } }
+  return { cash: num(s?.cash), online: num(s?.online), credit: num(s?.credit) };
+}
+
+/** Credit (udhaar) portion of a sale: full total for credit, split.credit for split. */
+export function creditAmountOfSale(sale: any): number {
+  if (!sale) return 0;
+  if (sale.paymentMethod === 'credit') return num(sale.totalAmount);
+  if (sale.paymentMethod === 'split') return parseSplit(sale.splitAmounts).credit;
+  return 0;
+}
+
+export interface CreditEntry {
+  id: string;
+  date: Date;
+  kind: 'creditSale' | 'manualGiven' | 'payment';
+  amount: number; // credit taken (+) for given, paid amount for payment
+  description: string;
+  receiptId: string | null;
+  items: SaleItemLine[];
+  mlUsed: number;
+  paymentMethod: string | null;
+  actorName: string | null;
+}
+
+export interface CreditDay {
+  dayKey: string; // yyyy-MM-dd (local)
+  date: Date;
+  entries: CreditEntry[];
+  creditTaken: number;
+  paid: number;
+  mlUsed: number;
+  runningBalance: number; // after this day, chronological
+}
+
+const dayKeyOf = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/**
+ * Build chronological credit entries from manual credit rows + credit/split
+ * sales. A credit sale is the item-detail source; manual 'given' rows have no
+ * items (legacy/manual udhaar). Payments are manual 'taken' rows.
+ * Dates are resolved by the caller (toDisplayDate) and passed in as _date.
+ */
+export function buildCreditEntries(manualCredits: any[], sales: any[], customerName = ''): CreditEntry[] {
+  const entries: CreditEntry[] = [];
+  for (const s of sales || []) {
+    const amount = creditAmountOfSale(s);
+    if (amount <= 0) continue;
+    const items = saleItemLines(s.items);
+    entries.push({
+      id: `sale:${s.id}`,
+      date: s._date instanceof Date ? s._date : new Date(s.saleDate || 0),
+      kind: 'creditSale',
+      amount,
+      description: `Receipt #${String(s.id || '').slice(-6).toUpperCase()}${s.paymentMethod === 'split' ? ' (split, credit part)' : ''}`,
+      receiptId: s.id ? String(s.id) : null,
+      items,
+      mlUsed: round2(items.reduce((a, i) => a + (i.ml || 0), 0)),
+      paymentMethod: s.paymentMethod || null,
+      actorName: s.actorName || null,
+    });
+  }
+  for (const c of manualCredits || []) {
+    const taken = c.transactionType === 'taken';
+    entries.push({
+      id: `credit:${c.id}`,
+      date: c._date instanceof Date ? c._date : new Date(c.createdAt || 0),
+      kind: taken ? 'payment' : 'manualGiven',
+      amount: Math.abs(num(c.amount)),
+      description: c.description || (taken ? 'Credit payment received' : 'Manual credit given (no item detail)'),
+      receiptId: null,
+      items: [],
+      mlUsed: 0,
+      paymentMethod: c.paymentMethod || null,
+      actorName: c.actorName || null,
+    });
+  }
+  void customerName;
+  return entries.sort((a, b) => a.date.getTime() - b.date.getTime());
+}
+
+export function groupCreditByDay(entries: CreditEntry[]): CreditDay[] {
+  const byDay = new Map<string, CreditDay>();
+  let balance = 0;
+  for (const e of [...entries].sort((a, b) => a.date.getTime() - b.date.getTime())) {
+    const key = dayKeyOf(e.date);
+    let day = byDay.get(key);
+    if (!day) {
+      day = { dayKey: key, date: e.date, entries: [], creditTaken: 0, paid: 0, mlUsed: 0, runningBalance: 0 };
+      byDay.set(key, day);
+    }
+    day.entries.push(e);
+    if (e.kind === 'payment') { day.paid = round2(day.paid + e.amount); balance = round2(balance - e.amount); }
+    else { day.creditTaken = round2(day.creditTaken + e.amount); balance = round2(balance + e.amount); }
+    day.mlUsed = round2(day.mlUsed + e.mlUsed);
+    day.runningBalance = balance;
+  }
+  return [...byDay.values()].sort((a, b) => b.dayKey.localeCompare(a.dayKey)); // newest first for display
+}
+
+export interface CreditSummary {
+  totalTaken: number; totalPaid: number; balance: number;
+  monthTaken: number; monthPaid: number; monthMl: number; totalMl: number;
+}
+
+/** monthKey = yyyy-MM (local). Balance is all-time given minus paid. */
+export function summarizeCredit(entries: CreditEntry[], monthKey: string): CreditSummary {
+  const s: CreditSummary = { totalTaken: 0, totalPaid: 0, balance: 0, monthTaken: 0, monthPaid: 0, monthMl: 0, totalMl: 0 };
+  for (const e of entries) {
+    const inMonth = dayKeyOf(e.date).startsWith(monthKey);
+    s.totalMl = round2(s.totalMl + e.mlUsed);
+    if (inMonth) s.monthMl = round2(s.monthMl + e.mlUsed);
+    if (e.kind === 'payment') {
+      s.totalPaid = round2(s.totalPaid + e.amount);
+      if (inMonth) s.monthPaid = round2(s.monthPaid + e.amount);
+    } else {
+      s.totalTaken = round2(s.totalTaken + e.amount);
+      if (inMonth) s.monthTaken = round2(s.monthTaken + e.amount);
+    }
+  }
+  s.balance = round2(s.totalTaken - s.totalPaid);
+  return s;
+}
+
+export const monthKeyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
