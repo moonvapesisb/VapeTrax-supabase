@@ -75,7 +75,7 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
     }
     (async () => {
       try {
-        const [billRows, inventoryIds, vendors, accounts, reconRows, exchangeRows] = await Promise.all([
+        const [billRows, inventoryIds, vendors, accounts, reconRows, exchangeRows, fundRows] = await Promise.all([
           fetchBills(shopId),
           fetchInventoryExpenseIds(shopId),
           // Names only improve ledger readability; ids remain if lookup fails.
@@ -102,6 +102,14 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
             .select('id,occurredAt,feeAmount,customerName,status')
             .eq('shopId', shopId).eq('status', 'posted')
             .gt('feeAmount', 0)
+            .then((res: any) => (res.error ? [] : res.data ?? []))
+            .catch(() => []),
+          // Add Funds Other Income only; owner capital/loans/advances are
+          // Balance Sheet, never P&L. Missing table pre-SQL15 -> [].
+          (supabase as any)
+            .from('fund_additions')
+            .select('id,occurredAt,amount,sourceName,reference,note,accountName,status,sourceType')
+            .eq('shopId', shopId).eq('status', 'posted').eq('sourceType', 'otherIncome')
             .then((res: any) => (res.error ? [] : res.data ?? []))
             .catch(() => []),
         ]);
@@ -132,6 +140,18 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
               category: 'Cash Exchange Fee',
               description: 'Customer cash exchange fee',
               detail: r.customerName || '',
+            })),
+          ...(fundRows as any[])
+            .filter(r => {
+              const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' })
+                .format(new Date(r.occurredAt));
+              return day >= startDate && day <= endDate;
+            })
+            .map(r => ({
+              id: r.id, date: r.occurredAt, amount: r.amount,
+              category: 'Other Income',
+              description: 'Funds added — Other Income',
+              detail: [r.accountName, r.sourceName, r.reference, r.note].filter(Boolean).join(' · '),
             })),
         ]);
       } catch (err) {
