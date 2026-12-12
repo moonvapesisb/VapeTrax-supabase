@@ -185,6 +185,11 @@ export type Database = {
           actorRole: string | null
           allowanceId: string
           amountPayable: number
+          withinQuantity: number | null
+          overQuantity: number | null
+          chargeRate: number | null
+          benefitCharge: number | null
+          overCharge: number | null
           allowanceExpenseAmount: number
           costMissing: boolean
           expenseId: string | null
@@ -205,6 +210,11 @@ export type Database = {
           actorRole?: string | null
           allowanceId: string
           amountPayable?: number
+          withinQuantity?: number | null
+          overQuantity?: number | null
+          chargeRate?: number | null
+          benefitCharge?: number | null
+          overCharge?: number | null
           allowanceExpenseAmount?: number
           costMissing?: boolean
           expenseId?: string | null
@@ -225,6 +235,11 @@ export type Database = {
           actorRole?: string | null
           allowanceId?: string
           amountPayable?: number
+          withinQuantity?: number | null
+          overQuantity?: number | null
+          chargeRate?: number | null
+          benefitCharge?: number | null
+          overCharge?: number | null
           allowanceExpenseAmount?: number
           costMissing?: boolean
           expenseId?: string | null
@@ -260,6 +275,10 @@ export type Database = {
           isActive: boolean
           monthlyMlAllowance: number
           notes: string | null
+          overuseChargeMode: string
+          customOverMlRate: number | null
+          customOverCoilAmount: number | null
+          overuseMode: string
           shopId: string
           updatedAt: string
         }
@@ -280,6 +299,10 @@ export type Database = {
           isActive?: boolean
           monthlyMlAllowance?: number
           notes?: string | null
+          overuseChargeMode?: string
+          customOverMlRate?: number | null
+          customOverCoilAmount?: number | null
+          overuseMode?: string
           shopId: string
           updatedAt?: string
         }
@@ -300,6 +323,10 @@ export type Database = {
           isActive?: boolean
           monthlyMlAllowance?: number
           notes?: string | null
+          overuseChargeMode?: string
+          customOverMlRate?: number | null
+          customOverCoilAmount?: number | null
+          overuseMode?: string
           shopId?: string
           updatedAt?: string
         }
@@ -403,6 +430,7 @@ export type Database = {
       }
       finance_accounts: {
         Row: {
+          accessScope?: string | null
           accountClass?: string | null
           accountNumber: string | null
           counterpartyShopId?: string | null
@@ -421,6 +449,7 @@ export type Database = {
           updatedAt: string
         }
         Insert: {
+          accessScope?: string | null
           accountClass?: string | null
           accountNumber?: string | null
           counterpartyShopId?: string | null
@@ -439,6 +468,7 @@ export type Database = {
           updatedAt?: string
         }
         Update: {
+          accessScope?: string | null
           accountClass?: string | null
           accountNumber?: string | null
           counterpartyShopId?: string | null
@@ -1529,6 +1559,34 @@ export type Database = {
         }
         Returns: Json
       }
+      create_finance_account_v3: {
+        Args: {
+          p_id: string
+          p_shop_id: string
+          p_name: string
+          p_type: string
+          p_bank_name?: string | null
+          p_account_number?: string | null
+          p_opening_balance?: number
+          p_opening_tx_id?: string | null
+          p_account_class?: string | null
+          p_share_scope?: string | null
+          p_access_scope?: string | null
+        }
+        Returns: Json
+      }
+      update_finance_account_v3: {
+        Args: {
+          p_id: string
+          p_name: string
+          p_bank_name?: string | null
+          p_account_number?: string | null
+          p_account_class?: string | null
+          p_share_scope?: string | null
+          p_access_scope?: string | null
+        }
+        Returns: Json
+      }
       process_checkout: {
         Args: {
           p_bottle_updates: Json
@@ -1703,6 +1761,10 @@ export type Database = {
           p_is_active?: boolean
           p_monthly_ml_allowance?: number
           p_notes?: string | null
+          p_overuse_charge_mode?: string | null
+          p_custom_over_ml_rate?: number | null
+          p_custom_over_coil_amount?: number | null
+          p_overuse_mode?: string
           p_shop_id: string
         }
         Returns: Json
