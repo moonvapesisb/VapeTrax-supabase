@@ -13,7 +13,11 @@ import {
   groupProductEntriesByDay,
   normalizeProductMovements,
   productMovementExportRows,
+  productMovementRequestKey,
+  PRODUCT_MOVEMENT_FETCH_LIMIT,
+  PRODUCT_MOVEMENT_PAGE_SIZE,
   productSoldExportRows,
+  withProductMovementTimeout,
   productSummaryExportRows,
   type ProductDeadInfo,
   type ProductMovementEntry,
@@ -108,6 +112,9 @@ export const ProductDetailReport: React.FC<ProductDetailReportProps> = ({
   const [movements, setMovements] = useState<ProductMovementEntry[] | null>(null);
   const [movementsLoading, setMovementsLoading] = useState(false);
   const [movementsError, setMovementsError] = useState<string | null>(null);
+  const [movementsReloadKey, setMovementsReloadKey] = useState(0);
+  const [movementsTruncated, setMovementsTruncated] = useState(false);
+  const [movementsVisible, setMovementsVisible] = useState(PRODUCT_MOVEMENT_PAGE_SIZE);
 
   useEffect(() => {
     let cancelled = false;
@@ -116,6 +123,9 @@ export const ProductDetailReport: React.FC<ProductDetailReportProps> = ({
     setError(null);
     setSelectedKey(null);
     setMovements(null);
+    setMovementsError(null);
+    setMovementsTruncated(false);
+    setMovementsVisible(PRODUCT_MOVEMENT_PAGE_SIZE);
     onExportRowsChange(null);
     if (!shopId) {
       setError('Shop is not loaded yet. Product Detail cannot be generated.');
@@ -271,10 +281,22 @@ export const ProductDetailReport: React.FC<ProductDetailReportProps> = ({
     setMovementType('all');
     setMovements(null);
     setMovementsError(null);
+    setMovementsTruncated(false);
+    setMovementsVisible(PRODUCT_MOVEMENT_PAGE_SIZE);
   };
 
+  const selectedProductId = selectedRow?.productId || null;
+  const selectedProductCategory = selectedRow?.category || null;
+  const movementRequestKey = productMovementRequestKey(
+    shopId, selectedProductId, startDate, endDate, movementsReloadKey,
+  );
+
+  // Depend only on primitives (request key + tab + category). Depending on
+  // movementsLoading or the derived selectedRow object re-ran this effect
+  // when loading was set, cleanup cancelled the in-flight fetch, and the
+  // guard then blocked any retry — a permanent spinner.
   useEffect(() => {
-    if (!shopId || !selectedRow || detailTab !== 'movements' || movements || movementsLoading) {
+    if (!shopId || !selectedProductId || detailTab !== 'movements') {
       return;
     }
     let cancelled = false;
@@ -282,21 +304,32 @@ export const ProductDetailReport: React.FC<ProductDetailReportProps> = ({
     setMovementsError(null);
     (async () => {
       try {
-        const logs = await fetchAllPages((from, to) => (supabase as any)
-          .from('inventory_logs')
-          .select('*')
-          .eq('shopId', shopId)
-          .eq('productId', selectedRow.productId)
-          .order('createdAt', { ascending: true })
-          .range(from, to));
+        const startIso = new Date(`${startDate}T00:00:00+05:00`).toISOString();
+        const endIso = new Date(`${endDate}T23:59:59.999+05:00`).toISOString();
+        const { data, error } = await withProductMovementTimeout<{ data: any[] | null; error: any }>(
+          (supabase as any)
+            .from('inventory_logs')
+            .select('id,productId,productName,type,action,quantityChange,change,mlChange,previousStock,newStock,newStockMl,reason,notes,actorName,userName,actorRole,createdAt,createdAtClient,refId')
+            .eq('shopId', shopId)
+            .eq('productId', selectedProductId)
+            .gte('createdAt', startIso)
+            .lte('createdAt', endIso)
+            .order('createdAt', { ascending: false })
+            .order('id', { ascending: false })
+            .range(0, PRODUCT_MOVEMENT_FETCH_LIMIT - 1),
+        );
+        if (error) throw error;
         if (cancelled) return;
-        const start = new Date(`${startDate}T00:00:00+05:00`).getTime();
-        const end = new Date(`${endDate}T23:59:59.999+05:00`).getTime();
-        const product = products?.find(p => String(p.id) === selectedRow.productId);
-        setMovements(normalizeProductMovements(logs as any[], product)
-          .filter(movement => movement.timestamp >= start && movement.timestamp <= end));
+        const logs = (data || []) as any[];
+        setMovementsTruncated(logs.length >= PRODUCT_MOVEMENT_FETCH_LIMIT);
+        setMovements(normalizeProductMovements(logs, {
+          id: selectedProductId,
+          name: '',
+          category: selectedProductCategory,
+        }));
       } catch (err) {
         if (!cancelled) {
+          setMovements(null);
           setMovementsError(friendlyError(
             err,
             'Stock movements could not be loaded. Check internet and retry.',
@@ -307,10 +340,9 @@ export const ProductDetailReport: React.FC<ProductDetailReportProps> = ({
       }
     })();
     return () => { cancelled = true; };
-  }, [
-    shopId, selectedRow, detailTab, movements, movementsLoading,
-    products, startDate, endDate,
-  ]);
+    // movementRequestKey carries shop/product/period/reload as primitives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [movementRequestKey, detailTab, selectedProductCategory]);
 
   const exportSummary = () => {
     if (!result) return;
@@ -790,6 +822,7 @@ export const ProductDetailReport: React.FC<ProductDetailReportProps> = ({
                     onClick={() => {
                       setMovements(null);
                       setMovementsError(null);
+                      setMovementsReloadKey(k => k + 1);
                     }}
                     className="ml-3 font-bold text-violet-600"
                   >
@@ -811,7 +844,7 @@ export const ProductDetailReport: React.FC<ProductDetailReportProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredMovements.map(movement => (
+                      {filteredMovements.slice(0, movementsVisible).map(movement => (
                         <tr key={movement.id} className="hover:bg-slate-50/50">
                           <td className="px-4 py-3 whitespace-nowrap">
                             {formatDateTime(movement.date)}
@@ -846,6 +879,25 @@ export const ProductDetailReport: React.FC<ProductDetailReportProps> = ({
                     <p className="p-12 text-center text-sm text-slate-400">
                       No stock movements recorded for this product in the selected period.
                     </p>
+                  )}
+                  {filteredMovements.length > 0 && (
+                    <div className="px-6 py-4 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                      <span>
+                        Showing {Math.min(movementsVisible, filteredMovements.length)}
+                        {' '}of {filteredMovements.length} movement(s)
+                        {movementsTruncated
+                          ? ` · latest ${PRODUCT_MOVEMENT_FETCH_LIMIT} in period loaded; narrow the period for older movements`
+                          : ''}
+                      </span>
+                      {movementsVisible < filteredMovements.length && (
+                        <button
+                          onClick={() => setMovementsVisible(v => v + PRODUCT_MOVEMENT_PAGE_SIZE)}
+                          className="px-3 py-1.5 rounded-lg bg-violet-50 text-violet-700 font-bold hover:bg-violet-100"
+                        >
+                          Load more
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
