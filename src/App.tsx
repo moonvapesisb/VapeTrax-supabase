@@ -28,6 +28,7 @@ import ManageCash from './pages/ManageCash';
 import Finance from './pages/Finance';
 import EmployeeAllowance from './pages/EmployeeAllowance';
 import Utilities from './pages/Utilities';
+import { AccountReconciliation } from './pages/AccountReconciliation';
 
 const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return (
@@ -146,6 +147,12 @@ function App() {
             <Route path="/utilities" element={
               <ProtectedRoute>
                 <Layout><Utilities /></Layout>
+              </ProtectedRoute>
+            } />
+
+            <Route path="/account-reconciliation" element={
+              <ProtectedRoute>
+                <Layout><AccountReconciliation /></Layout>
               </ProtectedRoute>
             } />
 
