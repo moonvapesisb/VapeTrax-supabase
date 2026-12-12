@@ -63,6 +63,9 @@ export default defineConfig(({ mode }) => {
           ]
         },
         workbox: {
+          // App bundle grew past the 2 MiB default with Bills/Finance/
+          // reports; precache it anyway so offline POS keeps working.
+          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
           runtimeCaching: [
             {
