@@ -73,10 +73,27 @@ export interface ProfitLossPeriod {
   endDate: string; // yyyy-mm-dd, inclusive
 }
 
+export interface ProfitLossOtherIncome {
+  id?: string | null;
+  /** yyyy-mm-dd business date or ISO timestamp. */
+  date?: string | null;
+  amount?: number | string | null;
+  category?: string | null;
+  description?: string | null;
+  detail?: string | null;
+}
+
 export interface ProfitLossOptions {
   vendorNames?: ReadonlyMap<string, string> | Record<string, string>;
   customerNames?: ReadonlyMap<string, string> | Record<string, string>;
   accountNames?: ReadonlyMap<string, string> | Record<string, string>;
+  /**
+   * Cash excess (day-end reconciliation) + customer cash exchange fee
+   * gains. Shortage / fee shortfall already arrive as expense rows
+   * ('Cash Shortage' / 'Cash Exchange Fee'), so they must NOT be
+   * passed here — that would double-count.
+   */
+  otherIncome?: ProfitLossOtherIncome[];
 }
 
 export interface ProfitLossCategory {
@@ -96,6 +113,7 @@ export type ProfitLossLedgerSource =
   | 'Paid Expense'
   | 'Bill Incurred'
   | 'Employee Allowance'
+  | 'Other Income'
   | 'Excluded';
 
 export interface ProfitLossLedgerEntry {
@@ -145,6 +163,7 @@ export interface ProfitLossResult {
   paidOperatingExpenses: number;
   billsIncurred: number;
   operatingExpenses: number;
+  otherIncome: number;
   employeeAllowance: number;
   netProfit: number;
   netMarginPercent: number;
@@ -184,6 +203,7 @@ export const PROFIT_LOSS_LEDGER_KEYS = {
   cogs: 'cogs',
   grossProfit: 'gross-profit',
   operatingExpenses: 'operating-expenses',
+  otherIncome: 'other-income',
   netProfit: 'net-profit',
   excludedInventory: 'excluded-inventory-purchases',
   excludedLegacy: 'excluded-legacy-allowance',
@@ -371,6 +391,7 @@ export function computeProfitLoss(
   const legacyDrafts: LedgerEntryDraft[] = [];
   const inventoryDrafts: LedgerEntryDraft[] = [];
   const categoryDrafts = new Map<string, LedgerEntryDraft[]>();
+  const otherIncomeDrafts: LedgerEntryDraft[] = [];
 
   let salesCount = 0;
   let returnsCount = 0;
@@ -644,6 +665,29 @@ export function computeProfitLoss(
     });
   });
 
+  (options.otherIncome || []).forEach((entry, index) => {
+    const amount = round2(num(entry.amount));
+    if (amount <= 0) return;
+    const when = firstDate([entry.date]);
+    const referenceId = entry.id ? String(entry.id) : null;
+    otherIncomeDrafts.push({
+      ...when,
+      id: `other-income:${referenceId || index}`,
+      accountKey: PROFIT_LOSS_LEDGER_KEYS.otherIncome,
+      accountLabel: 'Other Income',
+      reference: shortReference(referenceId, `Other income ${index + 1}`),
+      referenceId,
+      description: entry.description?.trim() || categoryName(entry.category),
+      detail: entry.detail?.trim() || 'Account Reconciliation',
+      source: 'Other Income',
+      paymentOrStatus: 'Non-sale income',
+      category: categoryName(entry.category),
+      billStatus: null, amountPaid: null, balance: null, dueDate: null,
+      amount,
+      excluded: false,
+    });
+  });
+
   const categories = [...categoryMap.values()]
     .sort((a, b) => b.total - a.total || a.category.localeCompare(b.category));
 
@@ -667,13 +711,16 @@ export function computeProfitLoss(
     PROFIT_LOSS_LEDGER_KEYS.grossProfit, 'Gross Profit',
     [grossSalesLedger, returnsLedger, cogsLedger],
   );
+  const otherIncomeLedger = finishLedger(
+    PROFIT_LOSS_LEDGER_KEYS.otherIncome, 'Other Income', otherIncomeDrafts,
+  );
   const operatingLedger = derivedLedger(
     PROFIT_LOSS_LEDGER_KEYS.operatingExpenses, 'Operating Expenses',
     categoryLedgers,
   );
   const netProfitLedger = derivedLedger(
     PROFIT_LOSS_LEDGER_KEYS.netProfit, 'Net Profit / Loss',
-    [grossSalesLedger, returnsLedger, cogsLedger, ...categoryLedgers],
+    [grossSalesLedger, returnsLedger, cogsLedger, ...categoryLedgers, otherIncomeLedger],
   );
   const excludedInventoryLedger = finishLedger(
     PROFIT_LOSS_LEDGER_KEYS.excludedInventory,
@@ -696,6 +743,7 @@ export function computeProfitLoss(
     grossProfitLedger,
     ...categoryLedgers,
     operatingLedger,
+    otherIncomeLedger,
     netProfitLedger,
     excludedInventoryLedger,
     excludedLegacyLedger,
@@ -725,6 +773,7 @@ export function computeProfitLoss(
     paidOperatingExpenses: round2(paidOperatingExpenses),
     billsIncurred: round2(billsIncurred),
     operatingExpenses,
+    otherIncome: otherIncomeLedger.total,
     employeeAllowance,
     netProfit,
     netMarginPercent: netRevenue !== 0 ? round2((netProfit / netRevenue) * 100) : 0,
@@ -773,6 +822,10 @@ export function profitLossStatementLines(
   }
   lines.push(
     { Section: 'Operating expenses', Line: 'Total operating expenses', Amount: -result.operatingExpenses, Notes: `Paid ${result.paidOperatingExpenses}; bills incurred ${result.billsIncurred}` },
+    ...(result.otherIncome !== 0 ? [{
+      Section: 'Other income', Line: 'Other income (cash excess / exchange fee)',
+      Amount: result.otherIncome, Notes: 'Account Reconciliation',
+    }] : []),
     { Section: 'Net profit', Line: result.netProfit >= 0 ? 'Net profit' : 'Net loss', Amount: result.netProfit, Notes: `${result.netMarginPercent}% margin` },
     {
       Section: 'Excluded verification',
