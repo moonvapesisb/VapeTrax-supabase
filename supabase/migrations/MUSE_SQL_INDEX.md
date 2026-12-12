@@ -26,6 +26,8 @@ Naming rule:
 | 13 | `20261212130000_muse_admin_only_finance_accounts.sql` | Owner/admin-only finance accounts: accessScope allStaff/adminOnly, Askari/Askeri backfill to adminOnly, cashier RLS/RPC/exchange enforcement | NOT RUN YET |
 | 14 | `20261212140000_muse_allowance_custom_overcharge.sql` | Employee Allowance overuse charge mode: custom Rs90/ml default, admin-changeable or sale price; blank custom coil = sale price, current-month recalculation on mode/rate change | NOT RUN YET |
 
+| 15 | `20261212150000_muse_add_funds.sql` | Add Funds: admin-only fund_additions (owner capital/other income/loan/customer advance/other), edit/reverse/delete, day-end fundsAdded line | NOT RUN YET |
+
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
 Other SQL folders (`diagnostics`, `tests`, `ops`, `rehearsal`, `clone`) contain checks, tests, snapshots and clone/setup scripts. They are not production migrations and must not be run blindly in live Supabase.
