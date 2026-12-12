@@ -378,7 +378,11 @@ const Expenses: React.FC = () => {
                         {accountById.get(expense.paidFromAccountId)?.name ?? 'Account'}
                       </span>
                     ) : (
-                      <span className="text-slate-400">Legacy (Unlinked)</span>
+                      expense.allowanceUsageId ? (
+                        <span className="text-violet-600 font-bold">Non-cash (allowance)</span>
+                      ) : (
+                        <span className="text-slate-400">Legacy (Unlinked)</span>
+                      )
                     )}
                   </td>
                   <td className="px-6 py-4 text-sm text-slate-500">
@@ -411,14 +415,18 @@ const Expenses: React.FC = () => {
                     {!isCashier && (
                       <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                         <button
-                          onClick={() => setEditingExpense(expense)}
+                          onClick={() => expense.allowanceUsageId
+                            ? toast.error('Employee Allowance expense: edit/delete the allowance usage entry (Customer Ledger) so stock, expense and payable reverse together.')
+                            : setEditingExpense(expense)}
                           className="p-2 hover:bg-violet-50 rounded-lg text-slate-400 hover:text-violet-600 transition-all" 
                           title="Edit"
                         >
                           <Edit2 size={18} />
                         </button>
-                        <button 
-                          onClick={() => handleDelete(expense)}
+                        <button
+                          onClick={() => expense.allowanceUsageId
+                            ? toast.error('Employee Allowance expense: edit/delete the allowance usage entry (Customer Ledger) so stock, expense and payable reverse together.')
+                            : handleDelete(expense)}
                           className="p-2 hover:bg-red-50 rounded-lg text-slate-400 hover:text-red-600 transition-all" 
                           title="Delete"
                         >

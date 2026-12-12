@@ -42,6 +42,11 @@ import {
   newFinanceId,
 } from '../lib/financeAccounts';
 import { adjustAccountBalancesInStore } from '../lib/financeCore';
+import {
+  computeAllowanceMonth, allowanceCartWarning, pktMonthKey,
+  type AllowanceMonth, type AllowanceProfile,
+} from '../lib/customerLedger';
+import { fetchAllowanceProfiles, fetchCustomerSales, fetchManualUsage } from '../lib/allowances';
 
 const CART_KEY = 'vapetrax_cart';
 
@@ -135,6 +140,47 @@ const NewSale: React.FC = () => {
   const [refillModalBottles, setRefillModalBottles] = useState<BottleDoc[] | null>(null);
   const REFILL_PRICE_PER_ML = 100;
   const actorMeta = useMemo(() => buildActorMeta({ currentUser, userRole }), [currentUser, userRole]);
+
+  // Employee monthly allowance (Sabtain/Talha): warning only, never blocks
+  // checkout. Loaded when an employee customer is selected; any failure
+  // (e.g. migration 070000 not applied yet) silently hides the banner.
+  const [allowanceInfo, setAllowanceInfo] = useState<{ profile: AllowanceProfile; month: AllowanceMonth } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setAllowanceInfo(null);
+    if (!shopId || !selectedCustomerId || isEditing) return;
+    (async () => {
+      try {
+        const profiles = await fetchAllowanceProfiles(shopId);
+        const profile = profiles.find(p => p.customerId === selectedCustomerId && p.isActive);
+        if (!profile || cancelled) return;
+        const [custSales, usage] = await Promise.all([
+          fetchCustomerSales(shopId, selectedCustomerId), fetchManualUsage(shopId),
+        ]);
+        if (cancelled) return;
+        const cats = new Map<string, string>((products || []).map((p: any) => [String(p.id), String(p.category || '')] as [string, string]));
+        setAllowanceInfo({
+          profile,
+          month: computeAllowanceMonth(profile, custSales,
+            usage.filter(u => u.allowanceId === profile.id), pktMonthKey(new Date()), cats),
+        });
+      } catch { /* allowance banner is optional; checkout must not break */ }
+    })();
+    return () => { cancelled = true; };
+  }, [shopId, selectedCustomerId, isEditing, products]);
+
+  const cartAllowance = useMemo(() => {
+    let ml = 0, coils = 0;
+    for (const item of cart) {
+      if (item.saleType === 'refill') ml += (item.refillAmount || 0) * item.quantity;
+      else if (item.saleType === 'full_bottle') ml += (item.bottleSize || 30) * item.quantity;
+      if (item.category === 'coil' || item.category === 'coils') coils += item.quantity;
+    }
+    return { ml, coils };
+  }, [cart]);
+  const allowanceWarning = allowanceInfo
+    ? allowanceCartWarning(allowanceInfo.month, cartAllowance.ml, cartAllowance.coils)
+    : null;
 
   // Show all products initially or filter by search, with out-of-stock sorted to bottom
   const displayProducts = useMemo(() => {
@@ -418,6 +464,12 @@ const NewSale: React.FC = () => {
       return;
     }
 
+    // Employee allowance overuse warns but never blocks the sale; the
+    // over-allowance part stays as ordinary credit owed.
+    if (allowanceWarning && (paymentMethod === 'credit' || splitAmounts.credit > 0)) {
+      toast(`Allowance warning: ${allowanceWarning}`, { duration: 7000, icon: '⚠️' });
+    }
+
     setIsProcessing(true);
 
     if (!isEditing && navigator.onLine) {
@@ -540,7 +592,7 @@ const NewSale: React.FC = () => {
           const profit = (item.unitPrice * item.quantity) - (itemCostPrice * item.quantity);
           
           saleItems.push({
-            productId: item.productId, productName: item.productName, quantity: item.quantity,
+            productId: item.productId, productName: item.productName, category: item.category, quantity: item.quantity,
             unitPrice: item.unitPrice, costPrice: itemCostPrice, totalPrice: item.unitPrice * item.quantity,
             totalCost: itemCostPrice * item.quantity, profit, saleType: item.saleType,
             refillAmount: item.refillAmount || null, bottleSize: bottleSizeMl, bottleChanges
@@ -602,7 +654,7 @@ const NewSale: React.FC = () => {
           const profit = (item.unitPrice * item.quantity) - (itemCostPrice * item.quantity);
           
           saleItems.push({
-            productId: item.productId, productName: item.productName, quantity: item.quantity,
+            productId: item.productId, productName: item.productName, category: item.category, quantity: item.quantity,
             unitPrice: item.unitPrice, costPrice: itemCostPrice, totalPrice: item.unitPrice * item.quantity,
             totalCost: itemCostPrice * item.quantity, profit, saleType: item.saleType,
             refillAmount: null, bottleSize: bottleSizeMl, bottleChanges
@@ -624,7 +676,7 @@ const NewSale: React.FC = () => {
           const profit = (item.unitPrice * item.quantity) - (itemCostPrice * item.quantity);
           
           saleItems.push({
-            productId: item.productId, productName: item.productName, quantity: item.quantity,
+            productId: item.productId, productName: item.productName, category: item.category, quantity: item.quantity,
             unitPrice: item.unitPrice, costPrice: itemCostPrice, totalPrice: item.unitPrice * item.quantity,
             totalCost: itemCostPrice * item.quantity, profit, saleType: item.saleType, refillAmount: null
           });
@@ -1046,6 +1098,20 @@ const NewSale: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {allowanceInfo && (paymentMethod === 'credit' || paymentMethod === 'split') && (
+              <div className={cn('rounded-xl px-3 py-2 text-xs font-semibold border',
+                allowanceWarning
+                  ? 'bg-amber-50 border-amber-200 text-amber-700'
+                  : 'bg-violet-50 border-violet-200 text-violet-700')}>
+                Employee allowance — {allowanceInfo.profile.employeeName}:{' '}
+                {allowanceInfo.month.mlUsed}/{allowanceInfo.month.mlAllowance}ml used this month
+                ({allowanceInfo.month.mlRemaining}ml remaining)
+                {allowanceInfo.month.coilLimit > 0 && (
+                  <> · coil {allowanceInfo.month.coilsUsed}/{allowanceInfo.month.coilLimit} used</>)}
+                {allowanceWarning && <span className="block mt-1">Warning: {allowanceWarning}</span>}
+              </div>
+            )}
 
             {/* Sale Date Override */}
             {!isEditing && (

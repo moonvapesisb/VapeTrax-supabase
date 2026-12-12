@@ -25,6 +25,7 @@ import AddCreditModal from '../components/credits/AddCreditModal';
 import { toDisplayDate } from '../lib/dates';
 import ConfirmBulkDeleteModal from '../components/ui/ConfirmBulkDeleteModal';
 import CustomerCreditHistoryModal from '../components/credits/CustomerCreditHistoryModal';
+import EmployeeCodeEntry from '../components/credits/EmployeeCodeEntry';
 import CustomerModal from '../components/customers/CustomerModal';
 import { announceDeleted } from '../lib/liveSync';
 import { friendlyError } from '../lib/errors';
@@ -85,6 +86,7 @@ const Customers: React.FC = () => {
   const [showAddCreditModal, setShowAddCreditModal] = useState(false);
   const [creditCustomerId, setCreditCustomerId] = useState<string | undefined>(undefined);
   const [showHistoryModal, setShowHistoryModal] = useState<any | null>(null);
+  const [showCodeEntry, setShowCodeEntry] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState('');
@@ -219,6 +221,12 @@ const Customers: React.FC = () => {
           </div>
         </div>
         <div className="flex items-center gap-3">
+          <button
+            onClick={() => setShowCodeEntry(true)}
+            className="flex items-center gap-2 px-6 py-3 bg-violet-100 hover:bg-violet-200 text-violet-700 font-bold rounded-xl transition-all uppercase tracking-wider text-sm"
+          >
+            Employee Code
+          </button>
           <button
             onClick={() => {
               setCreditCustomerId(undefined);
@@ -442,6 +450,9 @@ const Customers: React.FC = () => {
             setCreditCustomerId(undefined);
           }}
         />
+      )}
+      {showCodeEntry && (
+        <EmployeeCodeEntry shopId={shopId} onClose={() => setShowCodeEntry(false)} />
       )}
       {showHistoryModal && (
         <CustomerCreditHistoryModal
