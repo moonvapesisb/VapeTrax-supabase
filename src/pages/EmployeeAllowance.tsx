@@ -302,6 +302,7 @@ const EmployeeAllowance: React.FC = () => {
                     {visibleProducts.map(pr => (
                       <option key={pr.id} value={pr.id}>
                         {pr.name} · stock {pr.stockQuantity ?? 0}{usageForm.kind === 'ml' ? 'ml' : ' pc'}
+                        {usageForm.kind === 'coil' ? ` · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}` : ''}
                       </option>
                     ))}
                   </select></div>
@@ -311,7 +312,9 @@ const EmployeeAllowance: React.FC = () => {
               </div>
               <p className="text-[11px] text-slate-500">
                 Saving deducts stock and records the non-cash Employee Allowance expense at cost.
-                Editing/deleting reverses stock, expense and payable. Cash/bank never move.
+                For a coil, expense uses the selected coil product&apos;s weighted-average cost from Products,
+                minus what the employee pays for a benefit coil. Editing/deleting reverses stock, expense
+                and payable. Cash/bank never move.
               </p>
               <div className="flex gap-2">
                 <button disabled={busy} onClick={saveManual}
