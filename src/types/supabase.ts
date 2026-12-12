@@ -179,6 +179,132 @@ export type Database = {
         }
         Relationships: []
       }
+      allowance_usage: {
+        Row: {
+          actorName: string | null
+          actorRole: string | null
+          allowanceId: string
+          amountPayable: number
+          allowanceExpenseAmount: number
+          costMissing: boolean
+          expenseId: string | null
+          createdAt: string
+          createdBy: string | null
+          customerId: string
+          id: string
+          kind: string
+          note: string | null
+          productName: string | null
+          quantity: number
+          shopId: string
+          updatedAt: string
+          usageDate: string
+        }
+        Insert: {
+          actorName?: string | null
+          actorRole?: string | null
+          allowanceId: string
+          amountPayable?: number
+          allowanceExpenseAmount?: number
+          costMissing?: boolean
+          expenseId?: string | null
+          createdAt?: string
+          createdBy?: string | null
+          customerId: string
+          id: string
+          kind: string
+          note?: string | null
+          productName?: string | null
+          quantity: number
+          shopId: string
+          updatedAt?: string
+          usageDate: string
+        }
+        Update: {
+          actorName?: string | null
+          actorRole?: string | null
+          allowanceId?: string
+          amountPayable?: number
+          allowanceExpenseAmount?: number
+          costMissing?: boolean
+          expenseId?: string | null
+          createdAt?: string
+          createdBy?: string | null
+          customerId?: string
+          id?: string
+          kind?: string
+          note?: string | null
+          productName?: string | null
+          quantity?: number
+          shopId?: string
+          updatedAt?: string
+          usageDate?: string
+        }
+        Relationships: []
+      }
+      employee_allowances: {
+        Row: {
+          actorName: string | null
+          actorRole: string | null
+          coilBenefitType: string
+          coilMonthlyLimit: number
+          coilPrice: number
+          createdAt: string
+          createdBy: string | null
+          customerId: string
+          codeSetAt: string | null
+          employeeCodeHash: string | null
+          employeeKey: string
+          employeeName: string
+          id: string
+          isActive: boolean
+          monthlyMlAllowance: number
+          notes: string | null
+          shopId: string
+          updatedAt: string
+        }
+        Insert: {
+          actorName?: string | null
+          actorRole?: string | null
+          coilBenefitType?: string
+          coilMonthlyLimit?: number
+          coilPrice?: number
+          createdAt?: string
+          createdBy?: string | null
+          codeSetAt?: string | null
+          customerId: string
+          employeeCodeHash?: string | null
+          employeeKey?: string
+          employeeName: string
+          id: string
+          isActive?: boolean
+          monthlyMlAllowance?: number
+          notes?: string | null
+          shopId: string
+          updatedAt?: string
+        }
+        Update: {
+          actorName?: string | null
+          actorRole?: string | null
+          coilBenefitType?: string
+          coilMonthlyLimit?: number
+          coilPrice?: number
+          createdAt?: string
+          createdBy?: string | null
+          codeSetAt?: string | null
+          customerId?: string
+          employeeCodeHash?: string | null
+          employeeKey?: string
+          employeeName?: string
+          id?: string
+          isActive?: boolean
+          monthlyMlAllowance?: number
+          notes?: string | null
+          shopId?: string
+          updatedAt?: string
+        }
+        Relationships: []
+      }
       expense_items: {
         Row: {
           createdAt: string
@@ -229,6 +355,7 @@ export type Database = {
           id: string
           paidFromAccountId: string | null
           vendorId: string | null
+          allowanceUsageId?: string | null
           shopId: string
           updatedAt: string | null
         }
@@ -245,6 +372,7 @@ export type Database = {
           id: string
           paidFromAccountId?: string | null
           vendorId?: string | null
+          allowanceUsageId?: string | null
           shopId: string
           updatedAt?: string | null
         }
@@ -261,6 +389,7 @@ export type Database = {
           id?: string
           paidFromAccountId?: string | null
           vendorId?: string | null
+          allowanceUsageId?: string | null
           shopId?: string
           updatedAt?: string | null
         }
@@ -1101,6 +1230,67 @@ export type Database = {
           p_rev_tx_id?: string | null
           p_shop_id: string
         }
+        Returns: Json
+      }
+      delete_allowance_usage: {
+        Args: { p_shop_id: string; p_usage_id: string }
+        Returns: Json
+      }
+      delete_employee_allowance: {
+        Args: { p_allowance_id: string; p_shop_id: string }
+        Returns: Json
+      }
+      upsert_allowance_usage: {
+        Args: {
+          p_allowance_id: string
+          p_amount_payable?: number
+          p_id: string
+          p_kind: string
+          p_note?: string | null
+          p_product_name?: string | null
+          p_quantity: number
+          p_shop_id: string
+          p_usage_date: string
+        }
+        Returns: Json
+      }
+      upsert_employee_allowance: {
+        Args: {
+          p_coil_benefit_type?: string
+          p_coil_monthly_limit?: number
+          p_coil_price?: number
+          p_customer_id: string
+          p_employee_key?: string | null
+          p_employee_name: string
+          p_id: string
+          p_is_active?: boolean
+          p_monthly_ml_allowance?: number
+          p_notes?: string | null
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      get_employee_allowance_combined: {
+        Args: { p_employee_key: string; p_month: string; p_shop_id: string }
+        Returns: Json
+      }
+      record_allowance_usage_by_code: {
+        Args: {
+          p_code: string
+          p_kind: string
+          p_note?: string | null
+          p_product_name?: string | null
+          p_quantity: number
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      set_employee_code: {
+        Args: { p_allowance_id: string; p_code: string; p_shop_id: string }
+        Returns: Json
+      }
+      verify_employee_code: {
+        Args: { p_code: string; p_shop_id: string }
         Returns: Json
       }
       update_finance_account: {
