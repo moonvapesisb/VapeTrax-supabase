@@ -118,7 +118,7 @@ const Sidebar: React.FC = () => {
     { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard, roles: ['admin'] },
     { name: 'Manage Cash', path: '/cash', icon: Landmark, roles: ['admin'] },
     { name: 'Products', path: '/stock', icon: Package, roles: ['admin', 'cashier'] },
-    { name: 'Expenses', path: '/expenses', icon: DollarSign, roles: ['admin', 'cashier'] },
+    { name: 'Bills & Expense', path: '/expenses', icon: DollarSign, roles: ['admin', 'cashier'] },
     { name: 'Credit / Customers', path: '/customers', icon: Users, roles: ['admin', 'cashier'] },
     { name: 'Inventory Logs', path: '/inventory-logs', icon: ClipboardList, roles: ['admin', 'cashier'] },
   ];
@@ -126,6 +126,7 @@ const Sidebar: React.FC = () => {
   const bottomNavItems = [
     { name: 'Sales History', path: '/sales', icon: History, roles: ['admin', 'cashier'] },
     { name: 'Detailed Reports', path: '/reports/detailed', icon: FileText, roles: ['admin'] },
+    { name: 'Finance', path: '/finance', icon: BarChart3, roles: ['admin'] },
     { name: 'Shop Transfers', path: '/transfers', icon: ArrowLeftRight, roles: ['admin'] },
   ];
 
