@@ -27,7 +27,8 @@ import { db, type ExpenseRow, type FinanceAccountRow } from '../lib/db';
 import { syncFinanceFromCloud } from '../lib/sync';
 import { BillsPanel, VendorsPanel, useBillsData } from '../components/expenses/BillsVendors';
 import {
-  recordPaidInventoryExpense, deleteExpenseOnline,
+  recordPaidInventoryExpense, deleteExpenseOnline, fetchExpenseItems,
+  updatePaidInventoryExpense,
   type BillItemInput, type VendorRow,
 } from '../lib/bills';
 import {
@@ -360,7 +361,15 @@ const Expenses: React.FC = () => {
                       <span className="text-slate-900 font-bold">{expense.category}</span>
                     </div>
                   </td>
-                  <td className="px-6 py-4 text-sm text-slate-600">{expense.description}</td>
+                  <td className="px-6 py-4 text-sm text-slate-600">
+                    {expense.description}
+                    {expense.vendorId && (
+                      <span className="block text-xs font-semibold text-slate-400">
+                        {billsData.vendors.find(v => v.id === expense.vendorId)?.name ?? 'Vendor'}
+                        {billsData.inventoryExpenseIds.has(expense.id) ? ' · Inventory' : ''}
+                      </span>
+                    )}
+                  </td>
                   <td className="px-6 py-4 text-sm text-red-600 font-bold">{formatCurrency(expense.amount)}</td>
                   <td className="px-6 py-4 text-xs font-semibold text-slate-600">
                     {expense.paidFromAccountId ? (
@@ -402,13 +411,7 @@ const Expenses: React.FC = () => {
                     {!isCashier && (
                       <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                         <button
-                          onClick={() => {
-                            if (billsData.inventoryExpenseIds.has(expense.id)) {
-                              toast.error('Inventory purchases cannot be edited because stock and cost are linked. Delete it (stock reverses) and record it again.');
-                              return;
-                            }
-                            setEditingExpense(expense);
-                          }}
+                          onClick={() => setEditingExpense(expense)}
                           className="p-2 hover:bg-violet-50 rounded-lg text-slate-400 hover:text-violet-600 transition-all" 
                           title="Edit"
                         >
@@ -449,7 +452,9 @@ const Expenses: React.FC = () => {
           isCashier={isCashier}
           shopId={shopId}
           expense={isCashier ? undefined : editingExpense ?? undefined}
+          isInventoryExpense={!!editingExpense && billsData.inventoryExpenseIds.has(editingExpense.id)}
           vendors={billsData.vendors}
+          onSaved={billsData.reload}
           onClose={() => {
             setShowAddModal(false);
             setEditingExpense(null);
@@ -486,9 +491,11 @@ const AddExpenseModal: React.FC<{
   isCashier: boolean;
   shopId: string | null;
   expense?: ExpenseRow;
+  isInventoryExpense?: boolean;
   vendors?: VendorRow[];
+  onSaved?: () => Promise<void>;
   onClose: () => void;
-}> = ({ categories, accounts, isCashier, shopId, expense, vendors = [], onClose }) => {
+}> = ({ categories, accounts, isCashier, shopId, expense, isInventoryExpense = false, vendors = [], onSaved, onClose }) => {
   const { currentUser, userRole } = useAuth();
   const isEditing = !!expense;
   const shopCashAccount = accounts.find((a) => a.type === 'shopCash' && a.ownerShopId === shopId) ?? accounts[0];
@@ -504,16 +511,35 @@ const AddExpenseModal: React.FC<{
       : new Date().toISOString().split('T')[0],
   });
   const [saving, setSaving] = useState(false);
-  // One-step paid inventory purchase (new expenses only; editing stays simple).
-  const [mode, setMode] = useState<'simple' | 'inventory'>('simple');
+  // One-step paid inventory purchase; editing an inventory purchase
+  // stays in inventory mode and adjusts stock on the server.
+  const [mode, setMode] = useState<'simple' | 'inventory'>(
+    isInventoryExpense ? 'inventory' : 'simple');
   const [items, setItems] = useState<BillItemInput[]>([{ productId: '', units: 1, unitPrice: 0 }]);
+  const [itemsLoaded, setItemsLoaded] = useState(!isInventoryExpense);
+  useEffect(() => {
+    if (!isInventoryExpense || !expense) return;
+    let live = true;
+    fetchExpenseItems(expense.id)
+      .then(rows => {
+        if (!live) return;
+        setItems(rows.map(r => ({
+          productId: r.productId, units: Number(r.units), unitPrice: Number(r.unitPrice),
+        })));
+        setItemsLoaded(true);
+      })
+      .catch(err => {
+        if (live) toast.error(friendlyError(err, 'Inventory items could not be loaded.'));
+      });
+    return () => { live = false; };
+  }, [isInventoryExpense, expense]);
   const products = useLiveQuery(
     () => (shopId ? db.products.where('shopId').equals(shopId).toArray() : Promise.resolve([])),
     [shopId],
   ) ?? [];
   const itemsTotal = items.reduce(
     (s, i) => s + Math.round((Number(i.units) || 0) * (Number(i.unitPrice) || 0) * 100) / 100, 0);
-  const isInventory = !isEditing && mode === 'inventory';
+  const isInventory = mode === 'inventory';
 
   const selectedAccount = accounts.find((a) => a.id === formData.accountId) ?? null;
   const oldAmount = isEditing ? Math.round(Number(expense?.amount) || 0) : 0;
@@ -562,26 +588,57 @@ const AddExpenseModal: React.FC<{
         return;
       }
       if (!navigator.onLine) {
-        toast.error('Inventory purchases need internet. Please reconnect and try again.');
+        toast.error(isEditing
+          ? 'Editing an inventory purchase needs internet so stock can be adjusted safely.'
+          : 'Inventory purchases need internet. Please reconnect and try again.');
         return;
       }
       setSaving(true);
       try {
-        await recordPaidInventoryExpense({
-          shopId,
-          vendorId: formData.vendorId,
-          category: formData.category,
-          description: formData.description,
-          expenseDate: new Date(formData.expenseDate).toISOString(),
-          accountId: formData.accountId,
-          items: items.map((i) => ({
-            productId: i.productId,
-            units: Number(i.units),
-            unitPrice: Number(i.unitPrice),
-          })),
-        });
-        await syncFinanceFromCloud(shopId);
-        toast.success('Inventory purchase recorded and stock updated');
+        const itemPayload = items.map((i) => ({
+          productId: i.productId,
+          units: Number(i.units),
+          unitPrice: Number(i.unitPrice),
+        }));
+        if (isEditing && expense) {
+          await updatePaidInventoryExpense({
+            shopId,
+            expenseId: expense.id,
+            vendorId: formData.vendorId,
+            category: formData.category,
+            description: formData.description,
+            expenseDate: new Date(formData.expenseDate).toISOString(),
+            accountId: formData.accountId,
+            items: itemPayload,
+          });
+          // Local Dexie row mirrors the server result; finance sync
+          // refreshes accounts/transactions, onSaved refreshes bills.
+          await db.expenses.update(expense.id, {
+            category: formData.category,
+            description: formData.description.trim() ||
+              `Inventory purchase from ${vendors.find(v => v.id === formData.vendorId)?.name ?? 'vendor'}`,
+            amount: itemsTotal,
+            expenseDate: new Date(formData.expenseDate).toISOString(),
+            paidFromAccountId: formData.accountId,
+            vendorId: formData.vendorId,
+            updatedAt: new Date().toISOString(),
+          });
+          await syncFinanceFromCloud(shopId);
+          await onSaved?.();
+          toast.success('Inventory purchase updated and stock adjusted');
+        } else {
+          await recordPaidInventoryExpense({
+            shopId,
+            vendorId: formData.vendorId,
+            category: formData.category,
+            description: formData.description,
+            expenseDate: new Date(formData.expenseDate).toISOString(),
+            accountId: formData.accountId,
+            items: itemPayload,
+          });
+          await syncFinanceFromCloud(shopId);
+          toast.success('Inventory purchase recorded and stock updated');
+        }
         onClose();
       } catch (error: unknown) {
         console.error('Inventory expense save error:', error);
@@ -631,6 +688,7 @@ const AddExpenseModal: React.FC<{
           amount,
           expenseDate: expenseDateIso,
           accountId: formData.accountId || null,
+          vendorId: formData.vendorId || null,
           actor,
           existingExpense: expense,
         });
@@ -661,7 +719,7 @@ const AddExpenseModal: React.FC<{
     <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
       <div className={cn("bg-white rounded-3xl w-full shadow-2xl animate-in zoom-in duration-300 overflow-hidden max-h-[92vh] overflow-y-auto", isInventory ? "max-w-2xl" : "max-w-md")}>
         <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-          <h2 className="text-xl font-bold text-slate-900">{isEditing ? 'Edit Expense' : 'Record New Expense'}</h2>
+          <h2 className="text-xl font-bold text-slate-900">{isEditing ? (isInventoryExpense ? 'Edit Inventory Purchase' : 'Edit Expense') : 'Record New Expense'}</h2>
           <button onClick={onClose} className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 transition-colors">
             <X size={20} />
           </button>
@@ -737,7 +795,8 @@ const AddExpenseModal: React.FC<{
               className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/20 transition-all"
             >
               <option value="">No vendor</option>
-              {vendors.filter(v => v.isActive).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+              {vendors.filter(v => v.isActive || v.id === formData.vendorId)
+                .map(v => <option key={v.id} value={v.id}>{v.name}{v.isActive ? '' : ' (inactive)'}</option>)}
             </select>
           </div>
 
@@ -749,7 +808,8 @@ const AddExpenseModal: React.FC<{
               onChange={(e) => setFormData({...formData, category: e.target.value})}
               className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/20 transition-all"
             >
-              {categories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+              {(categories.includes(formData.category) ? categories : [formData.category, ...categories])
+                .map(cat => <option key={cat} value={cat}>{cat}</option>)}
             </select>
           </div>
 
@@ -757,8 +817,11 @@ const AddExpenseModal: React.FC<{
             <div className="space-y-3">
               <p className="text-xs text-slate-500">
                 Items are chosen from existing Products only. For e-liquid, units = sealed bottles.
-                Stock and weighted-average cost update on save, and the paid-from account is debited.
+                {isEditing
+                  ? ' Saving reverses the old stock and applies these lines, recalculating weighted-average cost; if the amount or paid-from account changes, the old account is refunded and the new one debited. If the old stock has already been sold or a bottle opened, the edit is blocked and the product is named — nothing changes.'
+                  : ' Stock and weighted-average cost update on save, and the paid-from account is debited.'}
               </p>
+              {!itemsLoaded && <p className="text-sm text-slate-500">Loading items...</p>}
               {items.map((item, idx) => (
                 <div key={idx} className="grid grid-cols-12 gap-2 items-end">
                   <div className="col-span-5 space-y-1">
@@ -858,6 +921,14 @@ const AddExpenseModal: React.FC<{
             />
           </div>
 
+          {isEditing && !isInventory && (
+            <p className="text-xs text-slate-500">
+              If the amount or paid-from account changes, the old account is refunded
+              and the new account debited — both stay in account history. Changing the
+              date or category moves this expense in daily reports and the vendor ledger.
+            </p>
+          )}
+
           <div className="flex gap-3 pt-4">
             <button 
               type="button"
@@ -868,7 +939,7 @@ const AddExpenseModal: React.FC<{
             </button>
             <button 
               type="submit"
-              disabled={saving || !shopId || exceedsAvailable || (!isEditing && !formData.accountId)}
+              disabled={saving || !shopId || exceedsAvailable || !itemsLoaded || (!isEditing && !formData.accountId)}
               className="flex-1 py-4 px-4 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl shadow-lg shadow-violet-600/20 transition-all uppercase tracking-widest text-xs disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {saving ? 'Saving...' : isEditing ? 'Update Expense' : isInventory ? 'Record Purchase' : 'Record Expense'}

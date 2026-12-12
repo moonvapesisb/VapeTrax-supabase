@@ -40,6 +40,7 @@ import { announceDeleted } from '../lib/liveSync';
 import { useTableChanged } from '../hooks/useTableChanged';
 import { friendlyError } from '../lib/errors';
 import { REASONS, useShopPermissions } from '../lib/permissions';
+import { saleItemLines, creditAmountOfSale } from '../lib/saleItems';
 
 /** Time of a sale's date, or NaN. */
 const saleTime = (sale: any): number => {
@@ -279,6 +280,7 @@ const Sales: React.FC = () => {
   };
 
   const [shownCount, setShownCount] = useState(ROWS_PER_PAGE);
+  const [expandedItems, setExpandedItems] = useState<Set<string>>(new Set());
   useEffect(() => { setShownCount(ROWS_PER_PAGE); }, [rangeKey, searchTerm, paymentFilter]);
   // A new date range starts with nothing selected, so a bulk delete never
   // touches sales that are no longer on screen.
@@ -681,6 +683,7 @@ const Sales: React.FC = () => {
               <tr className="bg-slate-50/50 border-b border-slate-100">
                 <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Sale ID</th>
                 <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Customer</th>
+                <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Items Sold (Qty · Price · Total)</th>
                 <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Amount</th>
                 <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Method</th>
                 <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Date</th>
@@ -717,7 +720,7 @@ const Sales: React.FC = () => {
                   <React.Fragment key={sale.id}>
                     {showDaySeparator && (
                       <tr>
-                        <td colSpan={canDeleteSales ? 8 : 7} className="px-6 py-3 bg-slate-100/50 border-y border-slate-200/60">
+                        <td colSpan={canDeleteSales ? 9 : 8} className="px-6 py-3 bg-slate-100/50 border-y border-slate-200/60">
                           <div className="flex items-center gap-2">
                             <Calendar size={14} className="text-violet-500" />
                             <span className="text-xs font-bold text-slate-700 uppercase tracking-widest">{currentDateStr}</span>
@@ -738,6 +741,33 @@ const Sales: React.FC = () => {
                         </div>
                         <span className="text-slate-900 font-bold">{customer?.name || 'Walk-in'}</span>
                       </div>
+                    </td>
+                    <td className="px-6 py-4 min-w-[260px]">
+                      {(() => {
+                        const lines = saleItemLines(sale.items);
+                        const expanded = expandedItems.has(sale.id);
+                        const shown = expanded ? lines : lines.slice(0, 3);
+                        if (!lines.length) return <span className="text-xs text-slate-400">No item detail on this receipt</span>;
+                        return (
+                          <div className="space-y-1">
+                            {shown.map((l, i) => (
+                              <div key={i} className="flex items-baseline justify-between gap-3 text-xs">
+                                <span className="font-semibold text-slate-800">{l.name} <span className="font-medium text-slate-400">· {l.qtyLabel} · {formatCurrency(l.unitPrice)}</span></span>
+                                <span className="font-bold text-slate-700 whitespace-nowrap">{formatCurrency(l.lineTotal)}</span>
+                              </div>
+                            ))}
+                            {lines.length > 3 && (
+                              <button type="button" className="text-[11px] font-bold text-violet-600 hover:text-violet-800"
+                                onClick={() => setExpandedItems(prev => { const n = new Set(prev); if (n.has(sale.id)) n.delete(sale.id); else n.add(sale.id); return n; })}>
+                                {expanded ? 'Show less' : `+${lines.length - 3} more item(s)`}
+                              </button>
+                            )}
+                            {creditAmountOfSale(sale) > 0 && (
+                              <div className="text-[11px] font-bold text-amber-600">Credit: {formatCurrency(creditAmountOfSale(sale))}{customer?.name ? ` · ${customer.name}` : ''}</div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="px-6 py-4 text-sm text-emerald-600 font-bold">{formatCurrency(sale.totalAmount)}</td>
                     <td className="px-6 py-4">
