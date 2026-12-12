@@ -356,6 +356,8 @@ export type Database = {
           paidFromAccountId: string | null
           vendorId: string | null
           allowanceUsageId?: string | null
+          cashReconciliationId?: string | null
+          customerCashExchangeId?: string | null
           shopId: string
           updatedAt: string | null
         }
@@ -373,6 +375,8 @@ export type Database = {
           paidFromAccountId?: string | null
           vendorId?: string | null
           allowanceUsageId?: string | null
+          cashReconciliationId?: string | null
+          customerCashExchangeId?: string | null
           shopId: string
           updatedAt?: string | null
         }
@@ -390,6 +394,8 @@ export type Database = {
           paidFromAccountId?: string | null
           vendorId?: string | null
           allowanceUsageId?: string | null
+          cashReconciliationId?: string | null
+          customerCashExchangeId?: string | null
           shopId?: string
           updatedAt?: string | null
         }
@@ -399,6 +405,7 @@ export type Database = {
         Row: {
           accountClass?: string | null
           accountNumber: string | null
+          counterpartyShopId?: string | null
           archivedAt: string | null
           balance: number
           bankName: string | null
@@ -416,6 +423,7 @@ export type Database = {
         Insert: {
           accountClass?: string | null
           accountNumber?: string | null
+          counterpartyShopId?: string | null
           archivedAt?: string | null
           balance?: number
           bankName?: string | null
@@ -433,6 +441,7 @@ export type Database = {
         Update: {
           accountClass?: string | null
           accountNumber?: string | null
+          counterpartyShopId?: string | null
           archivedAt?: string | null
           balance?: number
           bankName?: string | null
@@ -638,7 +647,13 @@ export type Database = {
           createdAtClient: string | null
           id: string
           imageUrl: string | null
+          lastPurchaseAt?: string | null
+          lastPurchasePrice?: number | null
+          lastPurchaseSource?: string | null
+          lastPurchaseSourceId?: string | null
           lowStockAlert: number | null
+          manualLastPurchaseAt?: string | null
+          manualLastPurchasePrice?: number | null
           minStockLevel: number | null
           name: string
           nicotineLevel: number | null
@@ -659,7 +674,13 @@ export type Database = {
           createdAtClient?: string | null
           id: string
           imageUrl?: string | null
+          lastPurchaseAt?: string | null
+          lastPurchasePrice?: number | null
+          lastPurchaseSource?: string | null
+          lastPurchaseSourceId?: string | null
           lowStockAlert?: number | null
+          manualLastPurchaseAt?: string | null
+          manualLastPurchasePrice?: number | null
           minStockLevel?: number | null
           name: string
           nicotineLevel?: number | null
@@ -680,7 +701,13 @@ export type Database = {
           createdAtClient?: string | null
           id?: string
           imageUrl?: string | null
+          lastPurchaseAt?: string | null
+          lastPurchasePrice?: number | null
+          lastPurchaseSource?: string | null
+          lastPurchaseSourceId?: string | null
           lowStockAlert?: number | null
+          manualLastPurchaseAt?: string | null
+          manualLastPurchasePrice?: number | null
           minStockLevel?: number | null
           name?: string
           nicotineLevel?: number | null
@@ -989,6 +1016,156 @@ export type Database = {
         }
         Relationships: []
       }
+      stock_transfers: {
+        Row: {
+          clientMutationId: string
+          createdAt: string
+          createdBy: string
+          createdByName: string | null
+          fromShop: string
+          fromShopName: string | null
+          id: string
+          lineCount: number
+          note: string | null
+          payableAccountId?: string | null
+          payableAccountName?: string | null
+          payableBalanceAfter?: number | null
+          receivableBalanceAfter?: number | null
+          postedTotal?: number | null
+          receivableAccountId?: string | null
+          receivableAccountName?: string | null
+          reversalReason?: string | null
+          reversedAt?: string | null
+          reversedBy?: string | null
+          reversedByName?: string | null
+          roundingDifference?: number | null
+          status: string
+          toShop: string
+          toShopName: string | null
+          totalValue?: number | null
+        }
+        Insert: {
+          clientMutationId: string
+          createdAt?: string
+          createdBy: string
+          createdByName?: string | null
+          fromShop: string
+          fromShopName?: string | null
+          id?: string
+          lineCount?: number
+          note?: string | null
+          payableAccountId?: string | null
+          payableAccountName?: string | null
+          payableBalanceAfter?: number | null
+          receivableBalanceAfter?: number | null
+          postedTotal?: number | null
+          receivableAccountId?: string | null
+          receivableAccountName?: string | null
+          reversalReason?: string | null
+          reversedAt?: string | null
+          reversedBy?: string | null
+          reversedByName?: string | null
+          roundingDifference?: number | null
+          status?: string
+          toShop: string
+          toShopName?: string | null
+          totalValue?: number | null
+        }
+        Update: {
+          clientMutationId?: string
+          createdAt?: string
+          createdBy?: string
+          createdByName?: string | null
+          fromShop?: string
+          fromShopName?: string | null
+          id?: string
+          lineCount?: number
+          note?: string | null
+          payableAccountId?: string | null
+          payableAccountName?: string | null
+          payableBalanceAfter?: number | null
+          receivableBalanceAfter?: number | null
+          postedTotal?: number | null
+          receivableAccountId?: string | null
+          receivableAccountName?: string | null
+          reversalReason?: string | null
+          reversedAt?: string | null
+          reversedBy?: string | null
+          reversedByName?: string | null
+          roundingDifference?: number | null
+          status?: string
+          toShop?: string
+          toShopName?: string | null
+          totalValue?: number | null
+        }
+        Relationships: []
+      }
+      stock_transfer_items: {
+        Row: {
+          bottlesCreated: number
+          bottlesMoved: number
+          category: string | null
+          costPerUnit: number | null
+          createdProduct: boolean
+          fromProductId: string
+          lastPurchasePrice?: number | null
+          matchedBy: string | null
+          mlPerUnit: number | null
+          priceDate?: string | null
+          priceSource?: string | null
+          priceSourceId?: string | null
+          productName: string | null
+          quantity: number
+          stockMoved: number
+          toProductId: string
+          toProductName: string | null
+          transferId: string
+          transferValue?: number | null
+        }
+        Insert: {
+          bottlesCreated?: number
+          bottlesMoved?: number
+          category?: string | null
+          costPerUnit?: number | null
+          createdProduct?: boolean
+          fromProductId: string
+          lastPurchasePrice?: number | null
+          matchedBy?: string | null
+          mlPerUnit?: number | null
+          priceDate?: string | null
+          priceSource?: string | null
+          priceSourceId?: string | null
+          productName?: string | null
+          quantity: number
+          stockMoved: number
+          toProductId: string
+          toProductName?: string | null
+          transferId: string
+          transferValue?: number | null
+        }
+        Update: {
+          bottlesCreated?: number
+          bottlesMoved?: number
+          category?: string | null
+          costPerUnit?: number | null
+          createdProduct?: boolean
+          fromProductId?: string
+          lastPurchasePrice?: number | null
+          matchedBy?: string | null
+          mlPerUnit?: number | null
+          priceDate?: string | null
+          priceSource?: string | null
+          priceSourceId?: string | null
+          productName?: string | null
+          quantity?: number
+          stockMoved?: number
+          toProductId?: string
+          toProductName?: string | null
+          transferId?: string
+          transferValue?: number | null
+        }
+        Relationships: []
+      }
       utility_bills: {
         Row: {
           actorName: string | null
@@ -1065,6 +1242,18 @@ export type Database = {
           updatedAt?: string
           vendorBillId?: string | null
         }
+        Relationships: []
+      }
+      cash_reconciliations: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
+        Relationships: []
+      }
+      customer_cash_exchanges: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
         Relationships: []
       }
       utility_meters: {
@@ -1541,6 +1730,18 @@ export type Database = {
         Args: { p_code: string; p_shop_id: string }
         Returns: Json
       }
+      preview_transfer_v2: {
+        Args: { p_items: Json; p_to_shop: string }
+        Returns: Json
+      }
+      reverse_stock_transfer: {
+        Args: { p_reason?: string | null; p_transfer_id: string }
+        Returns: Json
+      }
+      set_product_last_purchase_price: {
+        Args: { p_at?: string | null; p_price?: number | null; p_product_id: string }
+        Returns: Json
+      }
       delete_utility_actual_bill: {
         Args: {
           p_bill_id: string
@@ -1582,6 +1783,63 @@ export type Database = {
           p_shop_id: string
           p_units_billed?: number | null
         }
+        Returns: Json
+      }
+      get_account_reconciliation_accounts: {
+        Args: { p_shop_id: string }
+        Returns: Json
+      }
+      get_cash_reconciliation_preview: {
+        Args: { p_account_id?: string | null; p_business_date: string; p_shop_id: string }
+        Returns: Json
+      }
+      submit_cash_reconciliation: {
+        Args: {
+          p_account_id: string; p_business_date: string;
+          p_counted_closing: number; p_denominations?: Json;
+          p_id: string; p_note?: string | null; p_reason?: string | null;
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      approve_cash_reconciliation: {
+        Args: { p_id: string; p_shop_id: string }
+        Returns: Json
+      }
+      reverse_cash_reconciliation: {
+        Args: { p_id: string; p_reason?: string | null; p_shop_id: string }
+        Returns: Json
+      }
+      delete_cash_reconciliation: {
+        Args: { p_id: string; p_reason?: string | null; p_shop_id: string }
+        Returns: Json
+      }
+      create_customer_cash_exchange: {
+        Args: {
+          p_cash_account_id: string; p_cash_amount: number;
+          p_customer_name?: string | null; p_customer_phone?: string | null;
+          p_direction: string; p_id: string; p_note?: string | null;
+          p_online_account_id: string; p_online_amount: number;
+          p_reference?: string | null; p_shop_id: string
+        }
+        Returns: Json
+      }
+      update_customer_cash_exchange: {
+        Args: {
+          p_cash_account_id: string; p_cash_amount: number;
+          p_customer_name?: string | null; p_customer_phone?: string | null;
+          p_direction: string; p_id: string; p_note?: string | null;
+          p_online_account_id: string; p_online_amount: number;
+          p_reference?: string | null; p_shop_id: string
+        }
+        Returns: Json
+      }
+      reverse_customer_cash_exchange: {
+        Args: { p_id: string; p_reason?: string | null; p_shop_id: string }
+        Returns: Json
+      }
+      delete_customer_cash_exchange: {
+        Args: { p_id: string; p_reason?: string | null; p_shop_id: string }
         Returns: Json
       }
       record_utility_reading: {
