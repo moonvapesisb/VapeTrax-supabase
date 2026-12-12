@@ -275,13 +275,24 @@ export default async function handler(req: any, res: any) {
     // totals. Missing tables (SQL not run yet) -> null, never breaks.
     let cashReconciliation: any = null;
     let customerCashExchange: any = null;
+    let fundsAdded: any = null;
     try {
-      const { data: reconRows, error: reconError } = await supabase
+      let { data: reconRows, error: reconError } = await supabase
         .from('cash_reconciliations')
-        .select('businessDate,accountName,openingBalance,cashSales,splitCashSales,onlineSalesInfo,cashExpenses,cashBillPayments,customerCashIn,customerCashOut,expectedClosing,countedClosing,difference,reason,status,submittedByName')
+        .select('businessDate,accountName,openingBalance,cashSales,splitCashSales,onlineSalesInfo,cashExpenses,cashBillPayments,customerCashIn,customerCashOut,fundsAdded,expectedClosing,countedClosing,difference,reason,status,submittedByName')
         .eq('shopId', shopId).eq('businessDate', dateStr)
         .in('status', ['submitted', 'approved'])
         .order('submittedAt', { ascending: false }).limit(1);
+      if (reconError) {
+        // Pre-SQL15: fundsAdded column missing; retry without it.
+        const retry = await supabase
+          .from('cash_reconciliations')
+          .select('businessDate,accountName,openingBalance,cashSales,splitCashSales,onlineSalesInfo,cashExpenses,cashBillPayments,customerCashIn,customerCashOut,expectedClosing,countedClosing,difference,reason,status,submittedByName')
+          .eq('shopId', shopId).eq('businessDate', dateStr)
+          .in('status', ['submitted', 'approved'])
+          .order('submittedAt', { ascending: false }).limit(1);
+        reconRows = retry.data as any; reconError = retry.error;
+      }
       if (!reconError && reconRows && reconRows.length) {
         const r: any = reconRows[0];
         cashReconciliation = {
@@ -292,6 +303,7 @@ export default async function handler(req: any, res: any) {
           cashExpenses: num(r.cashExpenses) + num(r.cashBillPayments),
           customerCashIn: num(r.customerCashIn),
           customerCashOut: num(r.customerCashOut),
+          fundsAdded: num(r.fundsAdded),
           expectedClosing: num(r.expectedClosing),
           countedClosing: num(r.countedClosing),
           difference: num(r.difference),
@@ -320,7 +332,23 @@ export default async function handler(req: any, res: any) {
           feeTotal: round2(exRows.reduce((sum: number, e: any) => sum + num(e.feeAmount), 0)),
         };
       }
-    } catch { /* reconciliation tables not present yet */ }
+      const { data: fundRows, error: fundError } = await supabase
+        .from('fund_additions')
+        .select('amount,sourceType,sourceName,accountName,reference,note,occurredAt')
+        .eq('shopId', shopId).eq('status', 'posted')
+        .gte('occurredAt', startIso).lte('occurredAt', endIso);
+      if (!fundError && fundRows) {
+        fundsAdded = {
+          count: fundRows.length,
+          total: round2(fundRows.reduce((sum: number, f: any) => sum + num(f.amount), 0)),
+          items: fundRows.map((f: any) => ({
+            amount: num(f.amount), sourceType: f.sourceType,
+            sourceName: f.sourceName, accountName: f.accountName,
+            reference: f.reference, note: f.note,
+          })),
+        };
+      }
+    } catch { /* reconciliation/fund tables not present yet */ }
 
     return res.status(200).json({
       shop: shopKey,
@@ -347,6 +375,7 @@ export default async function handler(req: any, res: any) {
       stockAlertCounts,
       cashReconciliation,
       customerCashExchange,
+      fundsAdded,
     });
   } catch {
     return res.status(500).json({ error: 'Report query failed' });
