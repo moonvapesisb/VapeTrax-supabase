@@ -1286,6 +1286,12 @@ export type Database = {
         Update: { [key: string]: Json }
         Relationships: []
       }
+      fund_additions: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
+        Relationships: []
+      }
       utility_meters: {
         Row: {
           actorName: string | null
@@ -1873,6 +1879,32 @@ export type Database = {
         Returns: Json
       }
       delete_cash_reconciliation: {
+        Args: { p_id: string; p_reason?: string | null; p_shop_id: string }
+        Returns: Json
+      }
+      create_fund_addition: {
+        Args: {
+          p_account_id: string; p_amount: number; p_id: string;
+          p_note?: string | null; p_occurred_at?: string;
+          p_reference?: string | null; p_shop_id: string;
+          p_source_name?: string | null; p_source_type: string
+        }
+        Returns: Json
+      }
+      update_fund_addition: {
+        Args: {
+          p_account_id: string; p_amount: number; p_id: string;
+          p_note?: string | null; p_occurred_at?: string;
+          p_reference?: string | null; p_shop_id: string;
+          p_source_name?: string | null; p_source_type: string
+        }
+        Returns: Json
+      }
+      reverse_fund_addition: {
+        Args: { p_id: string; p_reason?: string | null; p_shop_id: string }
+        Returns: Json
+      }
+      delete_fund_addition: {
         Args: { p_id: string; p_reason?: string | null; p_shop_id: string }
         Returns: Json
       }
