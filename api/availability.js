@@ -24,7 +24,7 @@ export default async function handler(req, res) {
     for (let start = 0; ; start += 500) {
       const result = await client.from('products')
         .select('name,category,stockQuantity,bottleSize')
-        .eq('shopId', profile.data.id)
+        .eq('shopId', profile.data.id).is('deletedAt', null)
         .in('category', ['device', 'coil', 'e-liquid'])
         .gt('stockQuantity', 0).order('id').range(start, start + 499)
       if (result.error || !Array.isArray(result.data)) throw new Error()
