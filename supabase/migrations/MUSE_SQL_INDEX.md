@@ -26,6 +26,7 @@ Naming rule:
 | 13 | `20261212130000_muse_admin_only_finance_accounts.sql` | Owner/admin-only finance accounts: accessScope allStaff/adminOnly, Askari/Askeri backfill to adminOnly, cashier RLS/RPC/exchange enforcement | Applied live 13 Dec 2026 |
 | 14 | `20261212140000_muse_allowance_custom_overcharge.sql` | Employee Allowance overuse charge mode: custom Rs90/ml default, admin-changeable or sale price; blank custom coil = sale price, current-month recalculation on mode/rate change | Applied live 13 Dec 2026 |
 | 15 | `20261212150000_muse_add_funds.sql` | Add Funds: admin-only fund_additions (owner capital/other income/loan/customer advance/other), edit/reverse/delete, day-end fundsAdded line | Applied live 13 Dec 2026 (fund_additions live) |
+| 16 | `20261213200000_muse_edit_sale_receipt.sql` | Edit Sale Receipt: admin-only atomic edit_sale_receipt (items/prices/payment/customer/date/account choice), sale_edits audit/idempotency, checkout account choice + per-account reversal | Not run yet |
 
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
