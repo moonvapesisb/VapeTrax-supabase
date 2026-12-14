@@ -23,6 +23,28 @@ function isValidDate(d: Date): boolean {
 }
 
 
+/**
+ * The Asia/Karachi calendar date (yyyy-MM-dd) of a timestamp, whatever the
+ * device timezone is. A plain yyyy-MM-dd value is already a calendar date and
+ * is returned as it is. Null when the value is empty or unreadable.
+ */
+export function karachiDateKey(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const date = normalizeDate(value);
+  if (!date) return null;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(date);
+  const get = (t: string) => parts.find(p => p.type === t)?.value ?? '';
+  const key = `${get('year')}-${get('month')}-${get('day')}`;
+  return /^\d{4}-\d{2}-\d{2}$/.test(key) ? key : null;
+}
+
+/** Today in Asia/Karachi as yyyy-MM-dd, regardless of device timezone. */
+export const karachiTodayKey = (now = new Date()): string => karachiDateKey(now.toISOString()) ?? '';
+
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/i;
 
 /**
