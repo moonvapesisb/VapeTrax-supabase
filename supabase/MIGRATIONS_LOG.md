@@ -17,6 +17,17 @@ Applied in filename order in the Supabase SQL Editor.
 
 - `20261212150000_muse_add_funds.sql` — Muse SQL 15, applied live 2026-12-13. Add Funds admin-only fund_additions (live) + RPCs. Never run Muse SQL 11/13 alone once SQL 15 is applied (would remove fundsAdded breakdown/reference type).
 
+- `20261213200000_muse_edit_sale_receipt.sql` — Muse SQL 16, not run yet. Edit Sale Receipt admin-only atomic edit. Run before Muse SQL 18.
+- `20261213210000_muse_askari_bank_group.sql` — Muse SQL 17, not run yet. Askari bank group, total in Hostelcity only. Run after Muse SQL 16, before Muse SQL 18.
+- `20261214120000_muse_credit_waiver.sql` — Muse SQL 18, not run yet. Admin-only non-cash customer credit waiver/write-off; no finance transaction or account balance effect. Never run `20261212060000_credit_entry_delete.sql` again once SQL 18 is applied (it would remove the waiver refusal from delete_credit_entry).
+
+- `20261214130000_muse_balance_sheet.sql` — Muse SQL 19, not run yet. Balance Sheet/opening setup, central COA + mappings, payables/Pay Liability, pay bill/expense via liability. Run after Muse SQL 16, 17 and 18. Never run Muse SQL 3/4/5 alone once SQL 19 is applied (would remove liability-aware inventory edit / charge triggers expectations).
+
+- Never run `20261212100000_muse_stock_transfer_receivable_payable.sql` again once Muse SQL 13/17 are applied.
+- Never run `20261212110000_muse_day_end_cash_reconciliation.sql` again once Muse SQL 13/17 are applied.
+- Never run `20261212130000_muse_admin_only_finance_accounts.sql` again once Muse SQL 15/17 are applied.
+- Never run `20261127100000_cash_and_bank_management.sql` again once Muse SQL 16/17 are applied.
+
 ## Known Limitations (Cash & Bank Module)
 
 - **Edit-sale reversal/checkout crash window**: Editing an existing sale executes `process_reversal` online first and then queues the replacement `process_checkout` locally in Dexie. If the browser crashes, loses power, or is closed between `process_reversal` succeeding and the replacement checkout being queued, the original sale is already reversed on the server while the unsaved replacement items remain in the cart.

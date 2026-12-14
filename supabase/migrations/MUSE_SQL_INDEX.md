@@ -27,6 +27,10 @@ Naming rule:
 | 14 | `20261212140000_muse_allowance_custom_overcharge.sql` | Employee Allowance overuse charge mode: custom Rs90/ml default, admin-changeable or sale price; blank custom coil = sale price, current-month recalculation on mode/rate change | Applied live 13 Dec 2026 |
 | 15 | `20261212150000_muse_add_funds.sql` | Add Funds: admin-only fund_additions (owner capital/other income/loan/customer advance/other), edit/reverse/delete, day-end fundsAdded line | Applied live 13 Dec 2026 (fund_additions live) |
 | 16 | `20261213200000_muse_edit_sale_receipt.sql` | Edit Sale Receipt: admin-only atomic edit_sale_receipt (items/prices/payment/customer/date/account choice), sale_edits audit/idempotency, checkout account choice + per-account reversal | Not run yet |
+| 17 | `20261213210000_muse_askari_bank_group.sql` | Askari bank group: one Askari account, shares tagged bankGroupKey=askari with total in Hostelcity only (Barakahu sees only its share), share-only debit guard, share-to-share rebalance transfer, group edit lock | Not run yet |
+| 18 | `20261214120000_muse_credit_waiver.sql` | Credit Waiver / Write-off: admin-only non-cash customer credit waiver (credit_waivers + waiver credit-ledger row + Credit Waiver expense, no finance transaction/account effect), edit/reverse/delete | Not run yet |
+
+| 19 | `20261214130000_muse_balance_sheet.sql` | Balance Sheet + Opening setup + central Chart of Accounts/mappings + Dashboard/Manage Cash payables & Pay Liability + pay bill/expense via liability; admin-only, opening setup non-cash, difference never forced | Not run yet |
 
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
