@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import type { ExpensePeriodOffset } from './expensePeriod';
 
 // Bills & Vendors data layer. Direct Supabase reads (RLS: shop members)
 // and RPC writes (SECURITY DEFINER). Online only for now — unlike paid
@@ -13,6 +14,9 @@ export interface BillRow {
   id: string; shopId: string; vendorId: string;
   kind: 'expense' | 'inventory'; category: string; description: string;
   amount: number; amountPaid: number; billDate: string; dueDate: string | null;
+  /** Recognition date (P&L period); billDate is issued date, dueDate cash date. */
+  expenseDate?: string | null;
+  servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
   status: 'unpaid' | 'partly_paid' | 'paid' | 'void';
   recurringTemplateId: string | null; recurringPeriod: string | null;
   actorName: string | null;
@@ -28,6 +32,7 @@ export interface RecurringBillRow {
   id: string; shopId: string; vendorId: string; category: string;
   description: string; amount: number; frequency: 'monthly' | 'weekly';
   dueDay: number | null; nextDueDate: string; isActive: boolean;
+  expensePeriodOffset?: ExpensePeriodOffset | number | null;
 }
 export interface BillItemRow {
   id: string; shopId: string; productId: string; productName: string;
@@ -36,6 +41,9 @@ export interface BillItemRow {
 export interface VendorExpenseRow {
   id: string; shopId: string; vendorId: string | null; category: string | null;
   description: string | null; amount: number; expenseDate: string | null;
+  paymentDate?: string | null;
+  servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
+  paidFromAccountId?: string | null;
 }
 
 export const newBillId = (): string =>
@@ -79,7 +87,7 @@ export async function fetchRecurringBills(shopId: string): Promise<RecurringBill
 export async function fetchVendorExpenses(shopId: string): Promise<VendorExpenseRow[]> {
   const { data, error } = await (supabase as any)
     .from('expenses')
-    .select('id,shopId,vendorId,category,description,amount,expenseDate')
+    .select('id,shopId,vendorId,category,description,amount,expenseDate,paymentDate,servicePeriodStart,servicePeriodEnd,paidFromAccountId')
     .eq('shopId', shopId).not('vendorId', 'is', null)
     .order('expenseDate', { ascending: true });
   if (error) throw error;
@@ -105,12 +113,17 @@ export const createBill = (p: {
   shopId: string; vendorId: string; kind: 'expense' | 'inventory';
   category: string; description: string; amount?: number;
   billDate?: string; dueDate?: string | null; items?: BillItemInput[];
+  expenseDate?: string | null;
+  servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('create_bill', {
   p_bill_id: newBillId(), p_shop_id: p.shopId, p_vendor_id: p.vendorId,
   p_kind: p.kind, p_category: p.category, p_description: p.description,
   p_amount: p.kind === 'expense' ? p.amount ?? null : null,
   p_bill_date: p.billDate ?? null, p_due_date: p.dueDate ?? null,
   p_items: p.kind === 'inventory' ? p.items ?? [] : null,
+  p_expense_date: p.expenseDate ?? null,
+  p_service_period_start: p.servicePeriodStart ?? null,
+  p_service_period_end: p.servicePeriodEnd ?? null,
 });
 
 /**
@@ -123,11 +136,16 @@ export const createBill = (p: {
 export const recordPaidInventoryExpense = (p: {
   shopId: string; vendorId: string; category: string; description: string;
   expenseDate?: string; accountId: string; items: BillItemInput[];
+  paymentDate?: string | null;
+  servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('record_paid_inventory_expense', {
   p_expense_id: newBillId(), p_tx_id: newBillId(), p_shop_id: p.shopId,
   p_vendor_id: p.vendorId, p_category: p.category,
   p_description: p.description, p_expense_date: p.expenseDate ?? null,
   p_account_id: p.accountId, p_items: p.items,
+  p_payment_date: p.paymentDate ?? null,
+  p_service_period_start: p.servicePeriodStart ?? null,
+  p_service_period_end: p.servicePeriodEnd ?? null,
 });
 
 /** Admin only — the database rejects cashiers. */
@@ -141,10 +159,12 @@ export const payBill = (p: { shopId: string; billId: string; amount: number; acc
 export const createRecurringBill = (p: {
   shopId: string; vendorId: string; category: string; description: string;
   amount: number; frequency: 'monthly' | 'weekly'; dueDay?: number | null; nextDueDate: string;
+  expensePeriodOffset?: ExpensePeriodOffset;
 }) => rpc('create_recurring_bill', {
   p_id: newBillId(), p_shop_id: p.shopId, p_vendor_id: p.vendorId,
   p_category: p.category, p_description: p.description, p_amount: p.amount,
   p_frequency: p.frequency, p_due_day: p.dueDay ?? null, p_next_due_date: p.nextDueDate,
+  p_expense_period_offset: p.expensePeriodOffset ?? 0,
 });
 
 export const generateDueBills = (shopId: string) =>
@@ -235,12 +255,17 @@ export const updateBill = (p: {
   shopId: string; billId: string; vendorId: string;
   category: string; description: string; amount?: number;
   billDate?: string; dueDate?: string | null; items?: BillItemInput[];
+  expenseDate?: string | null;
+  servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('update_bill', {
   p_bill_id: p.billId, p_shop_id: p.shopId, p_vendor_id: p.vendorId,
   p_category: p.category, p_description: p.description,
   p_amount: p.amount ?? null, p_bill_date: p.billDate ?? null,
   p_due_date: p.dueDate ?? null, p_items: p.items ?? null,
   p_edit_id: newBillId(),
+  p_expense_date: p.expenseDate ?? null,
+  p_service_period_start: p.servicePeriodStart ?? null,
+  p_service_period_end: p.servicePeriodEnd ?? null,
 });
 
 /**
@@ -251,11 +276,13 @@ export const updateRecurringBill = (p: {
   shopId: string; id: string; vendorId: string; category: string;
   description: string; amount: number; frequency: 'monthly' | 'weekly';
   dueDay?: number | null; nextDueDate: string;
+  expensePeriodOffset?: ExpensePeriodOffset;
 }) => rpc('update_recurring_bill', {
   p_id: p.id, p_shop_id: p.shopId, p_vendor_id: p.vendorId,
   p_category: p.category, p_description: p.description, p_amount: p.amount,
   p_frequency: p.frequency, p_due_day: p.dueDay ?? null,
   p_next_due_date: p.nextDueDate,
+  p_expense_period_offset: p.expensePeriodOffset ?? 0,
 });
 
 /**
@@ -268,11 +295,16 @@ export const updatePaidInventoryExpense = (p: {
   shopId: string; expenseId: string; vendorId: string; category: string;
   description: string; expenseDate?: string; accountId: string;
   items: BillItemInput[];
+  paymentDate?: string | null;
+  servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('update_paid_inventory_expense', {
   p_expense_id: p.expenseId, p_shop_id: p.shopId, p_vendor_id: p.vendorId,
   p_category: p.category, p_description: p.description,
   p_expense_date: p.expenseDate ?? null, p_account_id: p.accountId,
   p_items: p.items, p_edit_id: newBillId(),
+  p_payment_date: p.paymentDate ?? null,
+  p_service_period_start: p.servicePeriodStart ?? null,
+  p_service_period_end: p.servicePeriodEnd ?? null,
 });
 
 export const billBalance = (b: BillRow): number =>
@@ -300,6 +332,8 @@ export const payBillViaLiability = (p: {
 export const createExpenseViaLiability = (p: {
   shopId: string; category: string; description: string; amount: number;
   expenseDate?: string; vendorId?: string | null; source: LiabilitySourceInput;
+  paymentDate?: string | null;
+  servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('create_expense_via_liability', {
   p_expense_id: newBillId(), p_shop_id: p.shopId, p_category: p.category,
   p_description: p.description, p_amount: p.amount,
@@ -307,10 +341,15 @@ export const createExpenseViaLiability = (p: {
   p_source_type: p.source.sourceType, p_source_id: p.source.sourceId,
   p_source_label: p.source.sourceLabel || null,
   p_reference: null, p_note: null,
+  p_payment_date: p.paymentDate ?? null,
+  p_service_period_start: p.servicePeriodStart ?? null,
+  p_service_period_end: p.servicePeriodEnd ?? null,
 });
 export const recordInventoryExpenseViaLiability = (p: {
   shopId: string; vendorId: string; category: string; description: string;
   expenseDate?: string; items: BillItemInput[]; source: LiabilitySourceInput;
+  paymentDate?: string | null;
+  servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('record_inventory_expense_via_liability', {
   p_expense_id: newBillId(), p_shop_id: p.shopId, p_vendor_id: p.vendorId,
   p_category: p.category, p_description: p.description,
@@ -318,4 +357,7 @@ export const recordInventoryExpenseViaLiability = (p: {
   p_source_type: p.source.sourceType, p_source_id: p.source.sourceId,
   p_source_label: p.source.sourceLabel || null,
   p_reference: null, p_note: null,
+  p_payment_date: p.paymentDate ?? null,
+  p_service_period_start: p.servicePeriodStart ?? null,
+  p_service_period_end: p.servicePeriodEnd ?? null,
 });

@@ -701,7 +701,12 @@ export async function recordExpenseWithAccount(params: {
   category: string;
   description: string;
   amount: number;
+  /** Recognition date (P&L period). */
   expenseDate: string;
+  /** Cash/payment date for the finance transaction; defaults to expenseDate. */
+  paymentDate?: string | null;
+  servicePeriodStart?: string | null;
+  servicePeriodEnd?: string | null;
   accountId: string;
   vendorId?: string | null;
   actor: ActorMeta;
@@ -711,6 +716,7 @@ export async function recordExpenseWithAccount(params: {
   const txId = newFinanceId();
   const now = new Date().toISOString();
   const expDate = params.expenseDate || now;
+  const payDate = params.paymentDate || expDate;
 
   let queueId = 0;
   await db.transaction(
@@ -736,9 +742,12 @@ export async function recordExpenseWithAccount(params: {
         description: params.description,
         amount,
         expenseDate: expDate,
+        paymentDate: payDate,
+        servicePeriodStart: params.servicePeriodStart ?? null,
+        servicePeriodEnd: params.servicePeriodEnd ?? null,
         paidFromAccountId: acc.id,
         vendorId: params.vendorId ?? null,
-        createdAtClient: expDate,
+        createdAtClient: payDate,
         createdAt: now,
         updatedAt: now,
         actorName: params.actor.actorName,
@@ -764,7 +773,7 @@ export async function recordExpenseWithAccount(params: {
         actorName: params.actor.actorName,
         actorRole: params.actor.actorRole,
         createdBy: params.actor.createdBy,
-        occurredAt: expDate,
+        occurredAt: payDate,
         createdAt: now,
         updatedAt: now,
       };
@@ -788,6 +797,9 @@ export async function recordExpenseWithAccount(params: {
           p_expense_date: expDate,
           p_account_id: acc.id,
           p_vendor_id: params.vendorId ?? null,
+          p_payment_date: payDate,
+          p_service_period_start: params.servicePeriodStart ?? null,
+          p_service_period_end: params.servicePeriodEnd ?? null,
         },
         localRollback: {
           addedExpenseId: expenseId,
@@ -811,7 +823,12 @@ export async function updateExpenseWithAccount(params: {
   category: string;
   description: string;
   amount: number;
+  /** Recognition date (P&L period); changing only this moves no cash. */
   expenseDate: string;
+  /** Cash/payment date; defaults to the existing payment date. */
+  paymentDate?: string | null;
+  servicePeriodStart?: string | null;
+  servicePeriodEnd?: string | null;
   accountId: string | null;
   /** Undefined keeps the current vendor; null clears it. */
   vendorId?: string | null;
@@ -835,7 +852,12 @@ export async function updateExpenseWithAccount(params: {
       const requestedAccId = params.accountId?.trim() || null;
       const targetAccId = requestedAccId ?? oldAccId;
       const oldAmt = Math.round(Number(existing.amount) || 0);
-      const ledgerChanged = oldAccId !== targetAccId || oldAmt !== amount;
+      const oldPayDate = existing.paymentDate || existing.expenseDate || expDate;
+      const payDate = params.paymentDate || oldPayDate;
+      const paymentDateChanged = !!targetAccId
+        && new Date(payDate).getTime() !== new Date(oldPayDate).getTime();
+      const ledgerChanged = oldAccId !== targetAccId || oldAmt !== amount
+        || paymentDateChanged;
 
       const addedTxs: FinanceTransactionRow[] = [];
       const txEffects: FinanceTxRollbackEffect[] = [];
@@ -915,7 +937,7 @@ export async function updateExpenseWithAccount(params: {
           actorName: params.actor.actorName,
           actorRole: params.actor.actorRole,
           createdBy: params.actor.createdBy,
-          occurredAt: expDate,
+          occurredAt: payDate,
           createdAt: now,
           updatedAt: now,
         });
@@ -933,6 +955,11 @@ export async function updateExpenseWithAccount(params: {
         description: params.description,
         amount,
         expenseDate: expDate,
+        paymentDate: targetAccId ? payDate : (params.paymentDate ?? existing.paymentDate ?? null),
+        servicePeriodStart: params.servicePeriodStart === undefined
+          ? existing.servicePeriodStart ?? null : params.servicePeriodStart,
+        servicePeriodEnd: params.servicePeriodEnd === undefined
+          ? existing.servicePeriodEnd ?? null : params.servicePeriodEnd,
         paidFromAccountId: targetAccId,
         vendorId: params.vendorId === undefined
           ? existing.vendorId ?? null
@@ -960,6 +987,11 @@ export async function updateExpenseWithAccount(params: {
           p_new_tx_id: newTxId,
           p_vendor_id: params.vendorId ?? null,
           p_vendor_set: params.vendorId !== undefined,
+          p_payment_date: targetAccId ? payDate : (params.paymentDate ?? existing.paymentDate ?? null),
+          p_service_period_start: params.servicePeriodStart === undefined
+            ? existing.servicePeriodStart ?? null : params.servicePeriodStart,
+          p_service_period_end: params.servicePeriodEnd === undefined
+            ? existing.servicePeriodEnd ?? null : params.servicePeriodEnd,
         },
         localRollback: {
           expenseBackup: existing,

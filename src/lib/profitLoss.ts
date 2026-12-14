@@ -1,6 +1,7 @@
 import { getSalesCogs } from './finance';
 import { isLegacyAllowanceSale } from './customerLedger';
 import { saleItemLines, parseSplit } from './saleItems';
+import { karachiDateKey, servicePeriodLabel } from './expensePeriod';
 
 /**
  * Accrual Profit & Loss for one shop and one selected period.
@@ -10,7 +11,9 @@ import { saleItemLines, parseSplit } from './saleItems';
  * can also be limited here when a period is supplied. Inventory
  * purchases are assets, not operating expenses: they reach P&L as
  * COGS when the stock is sold. Expense bills are recognised once, in
- * full, on billDate — paying a bill later does not count it again.
+ * full, on expenseDate (recognition/service period; Nov salary due
+ * 10 Dec recognises 30 Nov) — paying later does not count it again.
+ * billDate is the issued date and dueDate the cash date.
  *
  * Every statement total is accumulated from the same rounded ledger
  * entries exposed in `ledgers`, so each drill-down reconciles exactly
@@ -42,6 +45,9 @@ export interface ProfitLossExpense {
   description?: string | null;
   amount?: number | string | null;
   expenseDate?: string | null;
+  paymentDate?: string | null;
+  servicePeriodStart?: string | null;
+  servicePeriodEnd?: string | null;
   createdAtClient?: string | null;
   createdAt?: string | null;
   vendorId?: string | null;
@@ -63,6 +69,9 @@ export interface ProfitLossBill {
   amountPaid?: number | string | null;
   billDate?: string | null;
   dueDate?: string | null;
+  expenseDate?: string | null;
+  servicePeriodStart?: string | null;
+  servicePeriodEnd?: string | null;
   vendorId?: string | null;
   vendorName?: string | null;
   actorName?: string | null;
@@ -528,7 +537,12 @@ export function computeProfitLoss(
       || (expense.paidFromAccountId
         ? `Account ${shortReference(expense.paidFromAccountId, '')}`
         : 'Non-cash / no account');
-    const detail = [vendor, expense.actorName?.trim() ? `By ${expense.actorName.trim()}` : '']
+    const service = servicePeriodLabel(expense.servicePeriodStart, expense.servicePeriodEnd);
+    const paidDay = karachiDateKey(expense.paymentDate);
+    const detail = [vendor,
+      service ? `Expense period ${service}` : '',
+      paidDay ? `Paid ${paidDay}` : '',
+      expense.actorName?.trim() ? `By ${expense.actorName.trim()}` : '']
       .filter(Boolean).join(' · ');
     const base = {
       ...when,
@@ -591,8 +605,9 @@ export function computeProfitLoss(
   let voidBillCount = 0;
 
   (bills || []).forEach((bill, index) => {
-    const billDate = String(bill.billDate || '').slice(0, 10);
-    if (period && (!billDate || billDate < period.startDate || billDate > period.endDate)) {
+    const recognitionDate = karachiDateKey(bill.expenseDate)
+      || karachiDateKey(bill.billDate) || '';
+    if (period && (!recognitionDate || recognitionDate < period.startDate || recognitionDate > period.endDate)) {
       return;
     }
     const amount = round2(num(bill.amount));
@@ -602,7 +617,7 @@ export function computeProfitLoss(
       return;
     }
 
-    const when = firstDate([bill.billDate, bill.createdAt]);
+    const when = firstDate([bill.expenseDate, bill.billDate, bill.createdAt]);
     const referenceId = bill.id ? String(bill.id) : null;
     const vendor = bill.vendorName?.trim()
       || nameFrom(options.vendorNames, bill.vendorId)
@@ -617,7 +632,10 @@ export function computeProfitLoss(
       reference: shortReference(referenceId, `Bill ${index + 1}`),
       referenceId,
       description: bill.description?.trim() || categoryName(bill.category),
-      detail: [vendor, bill.actorName?.trim() ? `By ${bill.actorName.trim()}` : '']
+      detail: [vendor,
+        servicePeriodLabel(bill.servicePeriodStart, bill.servicePeriodEnd)
+          ? `Expense period ${servicePeriodLabel(bill.servicePeriodStart, bill.servicePeriodEnd)}` : '',
+        bill.actorName?.trim() ? `By ${bill.actorName.trim()}` : '']
         .filter(Boolean).join(' · '),
       category: categoryName(bill.category),
       billStatus: status || null,

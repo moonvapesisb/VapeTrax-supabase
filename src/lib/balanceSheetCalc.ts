@@ -3,6 +3,7 @@
 // Opening/manual setup never creates a finance transaction; live cash,
 // online, receivable and payable lines come from their subledgers.
 // Difference is shown, never forced into equity.
+import { karachiDateKey, servicePeriodLabel } from './expensePeriod';
 
 export type BalanceSheetSection =
   | 'currentAssets' | 'fixedAssets' | 'currentLiabilities'
@@ -149,6 +150,9 @@ export interface BalanceSheetBill {
   amountPaidAsOf?: number | null;
   billDate?: string | null;
   dueDate?: string | null;
+  expenseDate?: string | null;
+  servicePeriodStart?: string | null;
+  servicePeriodEnd?: string | null;
   status?: string | null;
 }
 
@@ -545,15 +549,20 @@ export function computeBalanceSheet(
   for (const b of input.bills || []) {
     if (String(b.status || '').toLowerCase() === 'void') continue;
     const billDay = pakistanDay(b.billDate);
-    if (billDay && billDay > asOfDate) continue;
+    const recognitionDay = karachiDateKey(b.expenseDate) || billDay;
+    // Accrued payable exists from recognition (Nov salary at 30 Nov,
+    // before its 10 Dec due/payment date). A bill issued/due before a
+    // future service period is also an obligation already entered.
+    const obligationDay = [recognitionDay, billDay].filter(Boolean).sort()[0] || null;
+    if (obligationDay && obligationDay > asOfDate) continue;
     const paid = b.amountPaidAsOf == null ? num(b.amountPaid) : num(b.amountPaidAsOf);
     const open = round2(num(b.amount) - paid);
     if (open <= 0) continue;
     billDrafts.push({
-      id: `bill:${b.id}`, date: b.billDate || null,
+      id: `bill:${b.id}`, date: b.expenseDate || b.billDate || null,
       reference: b.id ? `#${b.id.slice(-6).toUpperCase()}` : 'Bill',
       description: `${b.vendorName || 'Vendor'} — ${b.description || b.category || 'Bill'}`,
-      detail: `${b.kind || ''} bill Rs ${num(b.amount).toLocaleString('en-PK')} · paid Rs ${paid.toLocaleString('en-PK')}${b.dueDate ? ` · due ${b.dueDate}` : ''}`,
+      detail: `${b.kind || ''} bill Rs ${num(b.amount).toLocaleString('en-PK')} · paid Rs ${paid.toLocaleString('en-PK')}${servicePeriodLabel(b.servicePeriodStart, b.servicePeriodEnd) ? ` · expense period ${servicePeriodLabel(b.servicePeriodStart, b.servicePeriodEnd)}` : ''}${recognitionDay ? ` · accrued ${recognitionDay}` : ''}${b.dueDate ? ` · due ${b.dueDate}` : ''}`,
       source: 'Vendor subledger', amount: open,
     });
   }

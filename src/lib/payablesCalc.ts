@@ -1,4 +1,5 @@
 import type { BillRow } from './bills';
+import { karachiDateKey, servicePeriodLabel } from './expensePeriod';
 import type { FundAddition } from './fundAdditions';
 import type { BalanceSheetLiabilityPayment, BalanceSheetOpeningEntry } from './balanceSheetCalc';
 
@@ -116,7 +117,7 @@ export function computePayables(input: PayablesInput): {
     if (b.status === 'paid' || b.status === 'void') continue;
     const open = round2(num(b.amount) - num(b.amountPaid));
     if (open <= 0) continue;
-    const start = day(b.billDate);
+    const start = karachiDateKey(b.expenseDate) || day(b.billDate);
     items.push({
       key: `vendorBill:${b.id}`, kind: 'vendorBill', targetId: b.id,
       label: `${b.vendorName || 'Vendor'} — ${b.description || b.category}`,
@@ -126,7 +127,7 @@ export function computePayables(input: PayablesInput): {
       overdue: !!b.dueDate && day(b.dueDate)! < today,
       adminOnly: true, interShop: false,
       entries: finish([
-        { id: `bill:${b.id}`, date: b.billDate, description: 'Bill incurred', detail: `${b.kind} · ${b.category}`, amount: round2(num(b.amount)) },
+        { id: `bill:${b.id}`, date: b.expenseDate || b.billDate, description: 'Bill incurred (accrued)', detail: `${b.kind} · ${b.category}${servicePeriodLabel(b.servicePeriodStart, b.servicePeriodEnd) ? ` · expense period ${servicePeriodLabel(b.servicePeriodStart, b.servicePeriodEnd)}` : ''}${b.dueDate ? ` · due ${b.dueDate}` : ''}`, amount: round2(num(b.amount)) },
         ...(num(b.amountPaid) > 0 ? [{
           id: `bill-paid:${b.id}`, date: null, description: 'Bill payments',
           detail: 'Existing Bills payment history; pay from Bills & Expense or Pay Liability',

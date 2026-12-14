@@ -159,7 +159,8 @@ const Finance: React.FC = () => {
         setAccountLines(lines);
         setOpening(openingTotal);
 
-        // Open bills by due date; overdue / no due date counts on day 1.
+        // Open bills by DUE date (cashflow), incl. accrued salary bills
+        // recognised last month; overdue / no due date counts on day 1.
         const end = addDaysKey(start, 30);
         const bb: Record<string, number> = {};
         const generated = new Set<string>();

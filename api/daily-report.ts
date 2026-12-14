@@ -211,14 +211,57 @@ export default async function handler(req: any, res: any) {
     const day = await salesBetween(startIso, endIso);
     const monthToDate = await salesBetween(monthBounds.startIso, endIso);
 
-    const { data: expenses, error: expenseError } = await supabase
-      .from('expenses')
-      .select('category,description,amount,expenseDate')
-      .eq('shopId', shopId)
-      .gte('expenseDate', startIso)
-      .lte('expenseDate', endIso)
-      .limit(1000);
-    if (expenseError) throw expenseError;
+    // Expenses recognised on the report day (expenseDate = service
+    // period recognition; Nov salary paid 10 Dec reports 30 Nov).
+    let expenses: any[] = [];
+    {
+      const res = await supabase
+        .from('expenses')
+        .select('category,description,amount,expenseDate,paymentDate,servicePeriodStart,servicePeriodEnd')
+        .eq('shopId', shopId)
+        .gte('expenseDate', startIso)
+        .lte('expenseDate', endIso)
+        .limit(1000);
+      if (!res.error) expenses = res.data || [];
+      else {
+        const retry = await supabase
+          .from('expenses')
+          .select('category,description,amount,expenseDate')
+          .eq('shopId', shopId)
+          .gte('expenseDate', startIso)
+          .lte('expenseDate', endIso)
+          .limit(1000);
+        if (retry.error) throw retry.error;
+        expenses = retry.data || [];
+      }
+    }
+    // Accrued expense bills recognised that day (e.g. Dec salary bill
+    // generated 31 Dec, due 10 Jan). Payment later is not an expense
+    // again. Pre-SQL23 fallback: no accrued-bill section.
+    let accruedBills: any[] = [];
+    try {
+      const res = await supabase
+        .from('bills')
+        .select('category,description,amount,expenseDate,dueDate,servicePeriodStart,servicePeriodEnd,status')
+        .eq('shopId', shopId).eq('kind', 'expense').neq('status', 'void')
+        .eq('expenseDate', dateStr)
+        .limit(1000);
+      if (!res.error) accruedBills = res.data || [];
+    } catch { /* bills/expenseDate not present yet */ }
+    const expenseItems = [
+      ...(expenses || []).map((e: any) => ({
+        category: e.category, description: e.description, amount: num(e.amount),
+        expenseDate: e.expenseDate || null, paymentDate: e.paymentDate || null,
+        servicePeriodStart: e.servicePeriodStart || null,
+        servicePeriodEnd: e.servicePeriodEnd || null, source: 'expense',
+      })),
+      ...accruedBills.map((b: any) => ({
+        category: b.category, description: b.description, amount: num(b.amount),
+        expenseDate: b.expenseDate || null, paymentDate: null, dueDate: b.dueDate || null,
+        servicePeriodStart: b.servicePeriodStart || null,
+        servicePeriodEnd: b.servicePeriodEnd || null, source: 'accruedBill',
+      })),
+    ];
 
     const { data: accounts, error: accountError } = await supabase
       .from('finance_accounts')
@@ -419,10 +462,8 @@ export default async function handler(req: any, res: any) {
       timezone: 'Asia/Karachi',
       day,
       expenses: {
-        total: round2((expenses || []).reduce((s: number, e: any) => s + num(e.amount), 0)),
-        items: (expenses || []).map((e: any) => ({
-          category: e.category, description: e.description, amount: num(e.amount),
-        })),
+        total: round2(expenseItems.reduce((s: number, e: any) => s + num(e.amount), 0)),
+        items: expenseItems,
       },
       monthToDate: {
         from: monthStart,

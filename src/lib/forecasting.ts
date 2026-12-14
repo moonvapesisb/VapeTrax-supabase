@@ -133,8 +133,11 @@ export function plannedChecks(rowsWithoutPlanned: CashflowRow[], planned: Planne
   });
 }
 
-export interface RecurringTemplate { id: string; amount: number; frequency: 'monthly' | 'weekly'; dueDay: number | null; nextDueDate: string; isActive: boolean }
-/** Projected occurrences in [from,to]; skips dates already generated as bills (key `${templateId}|${date}`). */
+export interface RecurringTemplate { id: string; amount: number; frequency: 'monthly' | 'weekly'; dueDay: number | null; nextDueDate: string; isActive: boolean; expensePeriodOffset?: number | null }
+/** Projected cash occurrences in [from,to] on DUE dates (expense
+ * period offset changes accrual, never cash date); skips due dates
+ * already generated as bills (key `${templateId}|${date}`), so an
+ * accrued Dec salary bill due 10 Jan is counted once, in January. */
 export function recurringOccurrences(t: RecurringTemplate, from: string, to: string, generated: Set<string>): { date: string; amount: number }[] {
   if (!t.isActive) return [];
   const out: { date: string; amount: number }[] = [];

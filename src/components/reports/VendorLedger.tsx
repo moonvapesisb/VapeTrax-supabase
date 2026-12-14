@@ -6,6 +6,7 @@ import {
   billBalance, isOverdue,
   type VendorRow, type BillRow, type BillPaymentRow, type VendorExpenseRow,
 } from '../../lib/bills';
+import { karachiDateKey, servicePeriodLabel } from '../../lib/expensePeriod';
 
 interface LedgerLine {
   date: string; label: string; debit: number; credit: number; balance: number;
@@ -52,9 +53,13 @@ export const VendorLedger: React.FC<{ shopId: string | null }> = ({ shopId }) =>
   const lines = useMemo<LedgerLine[]>(() => {
     if (!vendorId) return [];
     const raw: Array<Omit<LedgerLine, 'balance'>> = [
+      // Bill debit on recognition/accrual date (Nov salary 30 Nov),
+      // not due/payment date. Service period + due stay visible.
       ...bills.filter(b => b.vendorId === vendorId && b.status !== 'void').map(b => ({
-        date: b.billDate,
-        label: `Bill — ${b.description || b.category}${b.kind === 'inventory' ? ' (inventory)' : ''}`,
+        date: b.expenseDate || b.billDate,
+        label: `Bill accrued — ${b.description || b.category}${b.kind === 'inventory' ? ' (inventory)' : ''}`
+          + `${servicePeriodLabel(b.servicePeriodStart, b.servicePeriodEnd) ? ` · expense period ${servicePeriodLabel(b.servicePeriodStart, b.servicePeriodEnd)}` : ''}`
+          + `${b.dueDate ? ` · due ${b.dueDate}` : ''}`,
         debit: Number(b.amount), credit: 0,
       })),
       ...payments.filter(p => p.vendorId === vendorId).flatMap(p => [
@@ -65,12 +70,25 @@ export const VendorLedger: React.FC<{ shopId: string | null }> = ({ shopId }) =>
           debit: Number(p.amount), credit: 0,
         }] : []),
       ]),
-      // Paid expenses (incl. one-step inventory purchases): purchase and
-      // payment in one line — debit = credit, zero payable effect.
-      ...expenses.filter(e => e.vendorId === vendorId).map(e => ({
-        date: e.expenseDate ?? '', label: `Paid expense — ${e.description || e.category || ''}`,
-        debit: Number(e.amount), credit: Number(e.amount),
-      })),
+      // Paid expenses: accrual debit on expenseDate and payment credit
+      // on paymentDate as separate lines, so a Nov salary paid 10 Dec
+      // shows payable 30 Nov–10 Dec and settles on payment. Non-cash
+      // rows (no payment date) net on the recognition date.
+      ...expenses.filter(e => e.vendorId === vendorId).flatMap(e => {
+        const service = servicePeriodLabel(e.servicePeriodStart, e.servicePeriodEnd);
+        const label = `${e.description || e.category || ''}${service ? ` · expense period ${service}` : ''}`;
+        const paidDay = karachiDateKey(e.paymentDate);
+        if (!paidDay) return [{
+          date: e.expenseDate ?? '', label: `Paid expense — ${label}`,
+          debit: Number(e.amount), credit: Number(e.amount),
+        }];
+        return [
+          { date: e.expenseDate ?? '', label: `Expense accrued — ${label}`,
+            debit: Number(e.amount), credit: 0 },
+          { date: e.paymentDate ?? '', label: `Expense paid — ${label}`,
+            debit: 0, credit: Number(e.amount) },
+        ];
+      }),
     ].sort((a, b) => a.date.localeCompare(b.date));
     let balance = 0;
     return raw.map(l => { balance += l.debit - l.credit; return { ...l, balance }; });

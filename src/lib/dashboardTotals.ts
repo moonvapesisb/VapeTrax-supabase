@@ -1,4 +1,5 @@
 import { financeAccessScope, financeAccountClass, isBankGroupAccount, isBankGroupTotalHost, type BankGroupDerivation } from './financeCore';
+import { karachiDateKey } from './expensePeriod';
 import { isLegacyAllowanceSale } from './customerLedger';
 
 const num = (v: unknown) => {
@@ -289,8 +290,9 @@ export function computeDashboardPeriodMetrics(params: {
   const endKey = dateKeyLocal(params.endDate);
   let billsIncurred = 0;
   for (const bill of params.bills || []) {
-    const billDate = String(bill?.billDate || '').slice(0, 10);
-    if (bill?.kind !== 'expense' || bill?.status === 'void' || billDate < startKey || billDate > endKey) continue;
+    const recognitionDate = karachiDateKey(bill?.expenseDate)
+      || karachiDateKey(bill?.billDate) || '';
+    if (bill?.kind !== 'expense' || bill?.status === 'void' || recognitionDate < startKey || recognitionDate > endKey) continue;
     billsIncurred = round2(billsIncurred + num(bill?.amount));
   }
   const totalExpense = round2(paidExpenses + billsIncurred);

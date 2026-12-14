@@ -379,6 +379,9 @@ export type Database = {
           createdBy: string | null
           description: string | null
           expenseDate: string | null
+          paymentDate?: string | null
+          servicePeriodStart?: string | null
+          servicePeriodEnd?: string | null
           id: string
           paidFromAccountId: string | null
           vendorId: string | null
@@ -399,6 +402,9 @@ export type Database = {
           createdBy?: string | null
           description?: string | null
           expenseDate?: string | null
+          paymentDate?: string | null
+          servicePeriodStart?: string | null
+          servicePeriodEnd?: string | null
           id: string
           paidFromAccountId?: string | null
           vendorId?: string | null
@@ -419,6 +425,9 @@ export type Database = {
           createdBy?: string | null
           description?: string | null
           expenseDate?: string | null
+          paymentDate?: string | null
+          servicePeriodStart?: string | null
+          servicePeriodEnd?: string | null
           id?: string
           paidFromAccountId?: string | null
           vendorId?: string | null

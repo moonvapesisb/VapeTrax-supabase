@@ -37,6 +37,7 @@ import {
   writeStoredIds, type ReportDef,
 } from '../lib/reportsCenter';
 import { pakistanMonthRange, type ProfitLossStatementLine } from '../lib/profitLoss';
+import { karachiDateKey, servicePeriodLabel } from '../lib/expensePeriod';
 
 // Reports read exactly the chosen dates, page by page, with no fixed window.
 // saleDate is set on every sale; saleDateClient is Firestore JSON on old rows.
@@ -220,6 +221,8 @@ const DetailedReports: React.FC = () => {
       Date: format(toDisplayDate(item.saleDate || item.expenseDate, item.saleDateClient || item.createdAtClient) || new Date(), 'yyyy-MM-dd'),
       Amount: item.totalAmount || item.amount,
       Description: item.description || (item.items ? item.items.map((i: any) => i.name).join(', ') : ''),
+      ExpensePeriod: servicePeriodLabel(item.servicePeriodStart, item.servicePeriodEnd) || '',
+      PaymentDate: karachiDateKey(item.paymentDate) || '',
       Payment: item.paymentMethod || '-'
     })));
     const wb = XLSX.utils.book_new();
@@ -477,6 +480,13 @@ const DetailedReports: React.FC = () => {
                       <div className="max-w-xs truncate text-sm font-bold text-slate-900">
                         {item.description || (item.items ? item.items.map((i: any) => i.name).join(', ') : '-')}
                       </div>
+                      {(servicePeriodLabel(item.servicePeriodStart, item.servicePeriodEnd) || item.paymentDate) && (
+                        <div className="text-xs text-slate-500">
+                          {servicePeriodLabel(item.servicePeriodStart, item.servicePeriodEnd)
+                            ? `Expense period ${servicePeriodLabel(item.servicePeriodStart, item.servicePeriodEnd)}` : ''}
+                          {karachiDateKey(item.paymentDate) ? ` · Paid ${karachiDateKey(item.paymentDate)}` : ''}
+                        </div>
+                      )}
                     </td>
                     <td className="px-8 py-5 text-sm font-bold text-slate-900">{formatCurrency(item.totalAmount || item.amount)}</td>
                     <td className="px-8 py-5">

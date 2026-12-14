@@ -1,8 +1,11 @@
 // Recurring-bill schedule math, mirrored by generate_due_bills in
-// supabase/migrations/20261212040000_bills_delete_and_recurring_fix.sql.
-// Dates are plain YYYY-MM-DD calendar dates (Asia/Karachi shop days).
-// A recurring template becomes an UNPAID bill on each due date — it
-// never auto-posts as a paid expense; the admin pays the bill.
+// Muse SQL 23. Dates are plain YYYY-MM-DD calendar dates
+// (Asia/Karachi shop days). A template becomes an UNPAID bill on its
+// generation date (recognition date for previous-period salary, so
+// Dec salary due 10 Jan accrues 31 Dec) — never a paid expense.
+import {
+  recurringServicePeriod, type ExpensePeriodOffset,
+} from './expensePeriod';
 
 export type RecurringFrequency = 'monthly' | 'weekly';
 
@@ -64,7 +67,11 @@ export function recurringPeriod(due: string, frequency: RecurringFrequency): str
   return `${isoYear}-W${pad(week)}`;
 }
 
-export interface DuePeriod { dueDate: string; period: string }
+export interface DuePeriod {
+  dueDate: string; period: string;
+  servicePeriodStart: string; servicePeriodEnd: string;
+  expenseDate: string; generationDate: string;
+}
 
 /**
  * Every period due on/before `today`, starting at nextDueDate, plus
@@ -75,11 +82,20 @@ export function duePeriods(
   nextDue: string, today: string,
   frequency: RecurringFrequency, dueDay: number | null,
   cap = 120,
+  expensePeriodOffset: ExpensePeriodOffset = 0,
 ): { periods: DuePeriod[]; newNextDueDate: string } {
   const periods: DuePeriod[] = [];
   let due = nextDue;
-  while (due <= today && periods.length < cap) {
-    periods.push({ dueDate: due, period: recurringPeriod(due, frequency) });
+  while (periods.length < cap) {
+    const service = recurringServicePeriod(due, frequency, expensePeriodOffset);
+    if (service.generationDate > today) break;
+    periods.push({
+      dueDate: due, period: recurringPeriod(due, frequency),
+      servicePeriodStart: service.servicePeriodStart,
+      servicePeriodEnd: service.servicePeriodEnd,
+      expenseDate: service.expenseDate,
+      generationDate: service.generationDate,
+    });
     due = nextDueDate(due, frequency, dueDay);
   }
   return { periods, newNextDueDate: due };

@@ -43,6 +43,10 @@ import {
   type ActorMeta,
 } from '../lib/financeAccounts';
 import { LiabilitySourceOptions, parseLiabilitySource, useLiabilitySources } from '../components/payables/LiabilitySourceSelect';
+import {
+  karachiDateKey, recognitionForExpenseMonth, servicePeriodLabel,
+} from '../lib/expensePeriod';
+import { karachiToday } from '../lib/recurringSchedule';
 
 const MASS_DELETE_MESSAGE =
   `For safety, at most ${MAX_DELETE_AT_ONCE} expenses can be deleted at once. Nothing was deleted: select ${MAX_DELETE_AT_ONCE} or fewer and try again.`;
@@ -410,6 +414,15 @@ const Expenses: React.FC = () => {
                     <div className="flex items-center gap-1">
                       <Clock size={14} className="text-slate-400" />
                       {(toDisplayDate(expense.expenseDate, expense.createdAtClient) || new Date()).toLocaleDateString()}
+                      {(servicePeriodLabel((expense as any).servicePeriodStart, (expense as any).servicePeriodEnd)
+                        || (expense as any).paymentDate) && (
+                        <span className="block text-xs text-slate-400">
+                          {servicePeriodLabel((expense as any).servicePeriodStart, (expense as any).servicePeriodEnd)
+                            ? `Expense period ${servicePeriodLabel((expense as any).servicePeriodStart, (expense as any).servicePeriodEnd)} · ` : ''}
+                          {karachiDateKey((expense as any).paymentDate)
+                            ? `Paid ${karachiDateKey((expense as any).paymentDate)}` : ''}
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td className="px-6 py-4">
@@ -539,10 +552,20 @@ const AddExpenseModal: React.FC<{
     amount: isEditing ? (expense?.amount || 0) : '' as number | string,
     accountId: isEditing ? (expense?.paidFromAccountId ?? '') : (shopCashAccount?.id ?? ''),
     vendorId: (expense as any)?.vendorId ?? '',
-    expenseDate: expense?.expenseDate
-      ? new Date(expense.expenseDate).toISOString().split('T')[0]
-      : new Date().toISOString().split('T')[0],
+    // expenseDate = recognition/accrual date (P&L period).
+    expenseDate: karachiDateKey(expense?.expenseDate) || karachiToday(),
+    // paymentDate = cash date; correcting expense month must not move it.
+    paymentDate: karachiDateKey((expense as any)?.paymentDate || expense?.expenseDate) || karachiToday(),
+    expenseMonth: ((expense as any)?.servicePeriodStart
+      || karachiDateKey(expense?.expenseDate) || karachiToday()).slice(0, 7),
   });
+  const applyExpenseMonth = (month: string, paymentDate: string) => {
+    setFormData(prev => ({
+      ...prev, expenseMonth: month, paymentDate,
+      expenseDate: recognitionForExpenseMonth(month, paymentDate).expenseDate,
+    }));
+  };
+  const servicePeriod = recognitionForExpenseMonth(formData.expenseMonth, formData.paymentDate);
   const [saving, setSaving] = useState(false);
   const [personName, setPersonName] = useState('');
   const liabilitySources = useLiabilitySources(shopId, !isCashier);
@@ -644,6 +667,9 @@ const AddExpenseModal: React.FC<{
             category: formData.category,
             description: formData.description,
             expenseDate: new Date(formData.expenseDate).toISOString(),
+            paymentDate: new Date(formData.paymentDate).toISOString(),
+            servicePeriodStart: servicePeriod.servicePeriodStart,
+            servicePeriodEnd: servicePeriod.servicePeriodEnd,
             accountId: isLiabilityPaidFrom ? '' : formData.accountId,
             items: itemPayload,
           });
@@ -655,6 +681,9 @@ const AddExpenseModal: React.FC<{
               `Inventory purchase from ${vendors.find(v => v.id === formData.vendorId)?.name ?? 'vendor'}`,
             amount: itemsTotal,
             expenseDate: new Date(formData.expenseDate).toISOString(),
+            paymentDate: new Date(formData.paymentDate).toISOString(),
+            servicePeriodStart: servicePeriod.servicePeriodStart,
+            servicePeriodEnd: servicePeriod.servicePeriodEnd,
             paidFromAccountId: isLiabilityPaidFrom ? null : (formData.accountId || null),
             vendorId: formData.vendorId,
             updatedAt: new Date().toISOString(),
@@ -670,6 +699,9 @@ const AddExpenseModal: React.FC<{
               shopId, vendorId: formData.vendorId, category: formData.category,
               description: formData.description,
               expenseDate: new Date(formData.expenseDate).toISOString(),
+              paymentDate: new Date(formData.paymentDate).toISOString(),
+              servicePeriodStart: servicePeriod.servicePeriodStart,
+              servicePeriodEnd: servicePeriod.servicePeriodEnd,
               items: itemPayload, source,
             });
           } else {
@@ -679,6 +711,9 @@ const AddExpenseModal: React.FC<{
               category: formData.category,
               description: formData.description,
               expenseDate: new Date(formData.expenseDate).toISOString(),
+              paymentDate: new Date(formData.paymentDate).toISOString(),
+              servicePeriodStart: servicePeriod.servicePeriodStart,
+              servicePeriodEnd: servicePeriod.servicePeriodEnd,
               accountId: formData.accountId,
               items: itemPayload,
             });
@@ -726,6 +761,7 @@ const AddExpenseModal: React.FC<{
         actorName: rawActor.actorName,
       };
       const expenseDateIso = new Date(formData.expenseDate).toISOString();
+      const paymentDateIso = new Date(formData.paymentDate).toISOString();
       if (isEditing && expense) {
         await updateExpenseWithAccount({
           shopId,
@@ -734,6 +770,9 @@ const AddExpenseModal: React.FC<{
           description: formData.description,
           amount,
           expenseDate: expenseDateIso,
+          paymentDate: paymentDateIso,
+          servicePeriodStart: servicePeriod.servicePeriodStart,
+          servicePeriodEnd: servicePeriod.servicePeriodEnd,
           accountId: formData.accountId || null,
           vendorId: formData.vendorId || null,
           actor,
@@ -745,7 +784,9 @@ const AddExpenseModal: React.FC<{
         if (!source.sourceId) { toast.error('Enter liability person name.'); return; }
         await createExpenseViaLiability({
           shopId, category: formData.category, description: formData.description,
-          amount, expenseDate: expenseDateIso,
+          amount, expenseDate: expenseDateIso, paymentDate: paymentDateIso,
+          servicePeriodStart: servicePeriod.servicePeriodStart,
+          servicePeriodEnd: servicePeriod.servicePeriodEnd,
           vendorId: formData.vendorId || null, source,
         });
         await syncFinanceFromCloud(shopId);
@@ -757,6 +798,9 @@ const AddExpenseModal: React.FC<{
           description: formData.description,
           amount,
           expenseDate: expenseDateIso,
+          paymentDate: paymentDateIso,
+          servicePeriodStart: servicePeriod.servicePeriodStart,
+          servicePeriodEnd: servicePeriod.servicePeriodEnd,
           accountId: formData.accountId,
           vendorId: formData.vendorId || null,
           actor,
@@ -984,22 +1028,37 @@ const AddExpenseModal: React.FC<{
             />
           </div>
 
+          <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Payment Date</label>
+              <input required type="date" value={formData.paymentDate}
+                onChange={(e) => applyExpenseMonth(formData.expenseMonth, e.target.value)}
+                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/20 transition-all" />
+            </div>
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Expense belongs to</label>
+              <input required type="month" value={formData.expenseMonth}
+                onChange={(e) => applyExpenseMonth(e.target.value, formData.paymentDate)}
+                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/20 transition-all" />
+            </div>
+          </div>
           <div className="space-y-2">
-            <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Expense Date</label>
-            <input 
-              required
-              type="date" 
-              value={formData.expenseDate}
+            <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Accrues / Expense Date</label>
+            <input required type="date" value={formData.expenseDate}
               onChange={(e) => setFormData({...formData, expenseDate: e.target.value})}
-              className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/20 transition-all"
-            />
+              className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/20 transition-all" />
+            <p className="text-xs text-slate-500">
+              P&amp;L uses the expense month/accrual date; cash uses the payment date.
+              November salary paid 10 Dec: payment 10 Dec, expense belongs to November, accrues 30 Nov.
+            </p>
           </div>
 
           {isEditing && !isInventory && (
             <p className="text-xs text-slate-500">
               If the amount or paid-from account changes, the old account is refunded
-              and the new account debited — both stay in account history. Changing the
-              date or category moves this expense in daily reports and the vendor ledger.
+              and the new account debited — both stay in account history. Changing only
+              the expense month/accrual date moves the P&amp;L period and does not change
+              the payment date, cash or account balance.
             </p>
           )}
 

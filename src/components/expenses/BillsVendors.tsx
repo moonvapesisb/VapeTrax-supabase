@@ -16,6 +16,10 @@ import {
   type BillPaymentRow,
 } from '../../lib/bills';
 import { karachiToday } from '../../lib/recurringSchedule';
+import {
+  karachiDateKey, offsetLabel, recognitionForExpenseMonth,
+  recurringPreview, servicePeriodLabel, type ExpensePeriodOffset,
+} from '../../lib/expensePeriod';
 import { isBankGroupAccount } from '../../lib/financeAccounts';
 import { LiabilitySourceOptions, parseLiabilitySource, useLiabilitySources } from '../payables/LiabilitySourceSelect';
 
@@ -38,7 +42,7 @@ export function useBillsData(shopId: string | null) {
     try {
       const generated = await generateDueBills(shopId);
       if (generated && generated.created > 0) {
-        toast.success(`${generated.created} recurring bill(s) due — added to Bills to pay`);
+        toast.success(`${generated.created} recurring bill(s) accrued/due — added to Bills to pay`);
       }
     } catch (e: unknown) {
       generationError = friendlyError(e,
@@ -290,7 +294,14 @@ export const BillsPanel: React.FC<{
             {bills.map(b => (
               <tr key={b.id} className="hover:bg-slate-50/50">
                 <td className="px-6 py-4 font-bold text-slate-900">{vendorName.get(b.vendorId) ?? 'Vendor'}</td>
-                <td className="px-6 py-4 text-sm text-slate-600">{b.description || b.category}{b.kind === 'inventory' ? ' · Inventory' : ''}</td>
+                <td className="px-6 py-4 text-sm text-slate-600">{b.description || b.category}{b.kind === 'inventory' ? ' · Inventory' : ''}
+                  {(servicePeriodLabel(b.servicePeriodStart, b.servicePeriodEnd) || b.expenseDate) && (
+                    <span className="block text-xs text-slate-400">
+                      {servicePeriodLabel(b.servicePeriodStart, b.servicePeriodEnd)
+                        ? `Expense period ${servicePeriodLabel(b.servicePeriodStart, b.servicePeriodEnd)} · ` : ''}
+                      accrued {karachiDateKey(b.expenseDate) || '—'}
+                    </span>
+                  )}</td>
                 <td className="px-6 py-4 font-bold text-slate-900">{formatCurrency(b.amount)}</td>
                 <td className="px-6 py-4 text-sm text-slate-600">{formatCurrency(b.amountPaid)}</td>
                 <td className="px-6 py-4 font-bold text-red-600">{formatCurrency(billBalance(b))}</td>
@@ -323,7 +334,8 @@ export const BillsPanel: React.FC<{
         <div className="glass-card p-6">
           <h3 className="font-bold text-slate-900 mb-1">Recurring Bills</h3>
           <p className="text-xs text-slate-500 mb-3">
-            On each due date an unpaid bill is created above for the admin to pay.
+            An unpaid bill is created on its accrual/generation date (previous-month
+            salary accrues at month end, before its due date) for the admin to pay.
             It is never recorded as a paid expense automatically.
           </p>
           {recurring.map(r => (
@@ -332,7 +344,8 @@ export const BillsPanel: React.FC<{
               <span className="inline-flex items-center gap-2">
                 <span className="text-slate-500">
                   {formatCurrency(r.amount)} · {r.frequency} ·{' '}
-                  {r.isActive ? `next bill ${r.nextDueDate}` : 'paused'}
+                  {offsetLabel((Number(r.expensePeriodOffset) || 0) as ExpensePeriodOffset, r.frequency)} ·{' '}
+                  {r.isActive ? `next due ${r.nextDueDate}` : 'paused'}
                 </span>
                 {isAdmin && (
                   <>
@@ -494,6 +507,12 @@ const CreateBillModal: React.FC<{
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [expenseMonth, setExpenseMonth] = useState(karachiToday().slice(0, 7));
+  const [expenseDate, setExpenseDate] = useState(karachiToday());
+  const applyExpenseMonth = (month: string, due: string) => {
+    setExpenseMonth(month);
+    setExpenseDate(recognitionForExpenseMonth(month, due || karachiToday()).expenseDate);
+  };
   const [items, setItems] = useState<BillItemInput[]>([{ productId: '', units: 1, unitPrice: 0 }]);
   const [saving, setSaving] = useState(false);
   const itemsTotal = items.reduce((s, i) => s + (Number(i.units) || 0) * (Number(i.unitPrice) || 0), 0);
@@ -511,6 +530,9 @@ const CreateBillModal: React.FC<{
         shopId, vendorId, kind, category, description,
         amount: kind === 'expense' ? Number(amount) : undefined,
         dueDate: dueDate || null,
+        expenseDate,
+        servicePeriodStart: recognitionForExpenseMonth(expenseMonth, dueDate || expenseDate).servicePeriodStart,
+        servicePeriodEnd: recognitionForExpenseMonth(expenseMonth, dueDate || expenseDate).servicePeriodEnd,
         items: kind === 'inventory' ? items : undefined,
       });
       toast.success(kind === 'inventory' ? 'Inventory bill created and stock updated' : 'Bill created');
@@ -541,9 +563,16 @@ const CreateBillModal: React.FC<{
             <select value={category} onChange={e => setCategory(e.target.value)} className={inputCls}>
               {categories.map(c => <option key={c} value={c}>{c}</option>)}
             </select></div>
-          <div className="space-y-2"><label className={labelCls}>Due Date</label>
-            <input type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} className={inputCls} /></div>
+          <div className="space-y-2"><label className={labelCls}>Due Date (payment)</label>
+            <input type="date" value={dueDate} onChange={e => { setDueDate(e.target.value); applyExpenseMonth(expenseMonth, e.target.value); }} className={inputCls} /></div>
         </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-2"><label className={labelCls}>Expense belongs to</label>
+            <input type="month" value={expenseMonth} onChange={e => applyExpenseMonth(e.target.value, dueDate)} className={inputCls} /></div>
+          <div className="space-y-2"><label className={labelCls}>Accrues / expense date</label>
+            <input type="date" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} className={inputCls} /></div>
+        </div>
+        <p className="text-xs text-slate-500">P&amp;L uses the expense month/accrual date; cashflow and payable due use the due date. Example: November salary due 10 Dec accrues 30 Nov.</p>
         <div className="space-y-2"><label className={labelCls}>Description</label>
           <input value={description} onChange={e => setDescription(e.target.value)} className={inputCls} /></div>
         {kind === 'expense' ? (
@@ -602,6 +631,14 @@ const EditBillModal: React.FC<{
   const [amount, setAmount] = useState(String(bill.amount));
   const [billDate, setBillDate] = useState(initialBillDate);
   const [dueDate, setDueDate] = useState(bill.dueDate ?? '');
+  const initialExpenseDate = karachiDateKey(bill.expenseDate) || initialBillDate;
+  const [expenseMonth, setExpenseMonth] = useState(
+    (bill.servicePeriodStart || initialExpenseDate).slice(0, 7));
+  const [expenseDate, setExpenseDate] = useState(initialExpenseDate);
+  const applyExpenseMonth = (month: string, due: string) => {
+    setExpenseMonth(month);
+    setExpenseDate(recognitionForExpenseMonth(month, due || billDate).expenseDate);
+  };
   const [items, setItems] = useState<BillItemInput[]>([]);
   const [itemsLoaded, setItemsLoaded] = useState(!isInventory);
   const [saving, setSaving] = useState(false);
@@ -646,6 +683,9 @@ const EditBillModal: React.FC<{
         // of day (and daily-report day) does not shift.
         billDate: billDate === initialBillDate ? bill.billDate : new Date(billDate).toISOString(),
         dueDate: dueDate || null,
+        expenseDate,
+        servicePeriodStart: recognitionForExpenseMonth(expenseMonth, dueDate || expenseDate).servicePeriodStart,
+        servicePeriodEnd: recognitionForExpenseMonth(expenseMonth, dueDate || expenseDate).servicePeriodEnd,
         items: isInventory ? items : undefined,
       });
       toast.success(isInventory ? 'Bill updated and stock adjusted' : 'Bill updated');
@@ -677,14 +717,21 @@ const EditBillModal: React.FC<{
             <input type="date" value={billDate} onChange={e => setBillDate(e.target.value)} className={inputCls} /></div>
         </div>
         <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-2"><label className={labelCls}>Due Date</label>
-            <input type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} className={inputCls} /></div>
+          <div className="space-y-2"><label className={labelCls}>Due Date (payment)</label>
+            <input type="date" value={dueDate} onChange={e => { setDueDate(e.target.value); applyExpenseMonth(expenseMonth, e.target.value); }} className={inputCls} /></div>
           {!isInventory && (
             <div className="space-y-2"><label className={labelCls}>Amount (Rs) *</label>
               <input required type="number" min={1} step={1} value={amount}
                 onChange={e => setAmount(e.target.value)} className={inputCls} /></div>
           )}
         </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-2"><label className={labelCls}>Expense belongs to</label>
+            <input type="month" value={expenseMonth} onChange={e => applyExpenseMonth(e.target.value, dueDate)} className={inputCls} /></div>
+          <div className="space-y-2"><label className={labelCls}>Accrues / expense date</label>
+            <input type="date" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} className={inputCls} /></div>
+        </div>
+        <p className="text-xs text-slate-500">Changing only the expense month/accrual date moves the P&amp;L period; it does not change payments, cash or account balances.</p>
         <div className="space-y-2"><label className={labelCls}>Description</label>
           <input value={description} onChange={e => setDescription(e.target.value)} className={inputCls} /></div>
         {isInventory && (
@@ -827,6 +874,7 @@ const RecurringBillModal: React.FC<{
     amount: recurring ? String(recurring.amount) : '',
     frequency: (recurring?.frequency ?? 'monthly') as 'monthly' | 'weekly',
     nextDueDate: recurring?.nextDueDate ?? karachiToday(),
+    expensePeriodOffset: (Number(recurring?.expensePeriodOffset) || 0) as ExpensePeriodOffset,
   });
   const vendorOptions = vendors.filter(v => v.isActive || v.id === recurring?.vendorId);
   const categoryOptions = categories.includes(form.category)
@@ -840,6 +888,7 @@ const RecurringBillModal: React.FC<{
         shopId, vendorId: form.vendorId, category: form.category,
         description: form.description, amount: Number(form.amount),
         frequency: form.frequency, nextDueDate: form.nextDueDate,
+        expensePeriodOffset: form.expensePeriodOffset,
         dueDay: Number(form.nextDueDate.split('-')[2]) || null,
       };
       if (recurring) {
@@ -847,9 +896,7 @@ const RecurringBillModal: React.FC<{
         toast.success('Recurring bill updated — next bill will use the new values');
       } else {
         await createRecurringBill(payload);
-        toast.success(form.nextDueDate <= karachiToday()
-          ? 'Recurring bill created — due bill added to Bills to pay'
-          : `Recurring bill created — first bill on ${form.nextDueDate}`);
+        toast.success('Recurring bill created — accrued/due bill added to Bills to pay when its generation date is reached');
       }
       onClose(); await reload();
     } catch (err) {
@@ -887,8 +934,23 @@ const RecurringBillModal: React.FC<{
             <input required type="date" value={form.nextDueDate}
               onChange={e => setForm({ ...form, nextDueDate: e.target.value })} className={inputCls} /></div>
         </div>
+        <div className="space-y-2"><label className={labelCls}>Expense belongs to</label>
+          <select value={form.expensePeriodOffset}
+            onChange={e => setForm({ ...form, expensePeriodOffset: Number(e.target.value) as ExpensePeriodOffset })}
+            className={inputCls}>
+            <option value={-1}>{offsetLabel(-1, form.frequency)}</option>
+            <option value={0}>{offsetLabel(0, form.frequency)}</option>
+            <option value={1}>{offsetLabel(1, form.frequency)}</option>
+          </select>
+          <p className="text-xs font-semibold text-violet-700">
+            {recurringPreview(form.nextDueDate, form.frequency, form.expensePeriodOffset)}
+          </p>
+          <p className="text-xs text-slate-500">
+            Salary example: choose Previous month with due date 10 Jan — December salary
+            accrues 31 Dec as an unpaid bill, and cash is due 10 Jan.
+          </p></div>
         <p className="text-xs text-slate-500">
-          On each due date this becomes an unpaid bill in Bills for the admin to pay —
+          On its generation date this becomes an unpaid bill in Bills for the admin to pay —
           it is not recorded as a paid expense. Unpaid earlier bills stay in the vendor
           ledger, so the payable keeps adding up until paid.
           {isEditing && ' Editing changes future bills only — bills already created stay as they are. Moving the next due date into the past creates every missed period as an unpaid bill.'}
