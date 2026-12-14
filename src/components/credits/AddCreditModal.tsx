@@ -36,6 +36,9 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
   const [waivers, setWaivers] = useState<CreditWaiver[]>([]);
   const [editingWaiver, setEditingWaiver] = useState<CreditWaiver | null>(null);
   const [waiverError, setWaiverError] = useState<string | null>(null);
+  const [waiverConfirm, setWaiverConfirm] = useState(false);
+  const [waiverMessage, setWaiverMessage] = useState<{kind:'success'|'error';text:string}|null>(null);
+  const [pendingWaiverAction, setPendingWaiverAction] = useState<{id:string;action:'reverse'|'delete'}|null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'online'>('cash');
 
   const [formData, setFormData] = useState({
@@ -55,7 +58,8 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
   const entryIdRef = useRef<string>(crypto.randomUUID());
   useEffect(() => {
     entryIdRef.current = crypto.randomUUID();
-  }, [formData, activeTab, paymentMethod]);
+    setWaiverConfirm(false);
+  }, [formData, activeTab, paymentMethod, waiverDate]);
 
   // Sync tab with formData logic conceptually, but we can just use activeTab for transactionType
   const transactionType = activeTab;
@@ -127,17 +131,13 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
         customerBalance: Number(selectedCustomer.creditBalance) || 0,
         editingAmount: editingWaiver?.status === 'posted' ? Number(editingWaiver.amount) : 0,
       });
-      if (invalid) { toast.error(invalid); return; }
+      if (invalid) { setWaiverMessage({kind:'error',text:invalid}); toast.error(invalid); return; }
       const balanceBefore = Number(selectedCustomer.creditBalance) || 0;
       const balanceAfter = Math.round(
         (balanceBefore + (editingWaiver?.status === 'posted' ? Number(editingWaiver.amount) : 0)
           - normalizedAmount) * 100) / 100;
-      if (!window.confirm(
-        `${editingWaiver ? 'Edit waiver' : 'Waive'} ${formatCurrency(normalizedAmount)} for ${selectedCustomer.name}?\n`
-        + `Credit balance: ${formatCurrency(balanceBefore)} -> ${formatCurrency(balanceAfter)}\n`
-        + 'Non-cash write-off: NO cash, online, Askari or any finance account will change. '
-        + 'A Credit Waiver expense will be recorded for Profit & Loss.')) return;
-      setSaving(true);
+      if (!waiverConfirm) { setWaiverConfirm(true); setWaiverMessage(null); return; }
+      setSaving(true); setWaiverMessage(null);
       try {
         const occurredAt = new Date(`${waiverDate}T12:00:00+05:00`).toISOString();
         const result = editingWaiver
@@ -153,11 +153,13 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
         notifyTableChanged('credits');
         notifyTableChanged('customers');
         notifyTableChanged('expenses');
-        toast.success(
-          `Credit waived. ${selectedCustomer.name} balance is now ${formatCurrency(result.customerBalance)}. No cash/account changed.`);
-        onClose();
+        const msg = `Credit waived. ${selectedCustomer.name} balance is now ${formatCurrency(result.customerBalance)}. No cash/account changed.`;
+        setWaiverMessage({kind:'success',text:msg}); toast.success(msg);
+        setWaiverConfirm(false); await loadWaivers();
       } catch (error: unknown) {
-        toast.error(friendlyError(error, 'The waiver could not be saved. Please try again.'));
+        const msg = friendlyError(error, 'The waiver could not be saved. Please try again.');
+        console.error('[CreditWaiver] submit failed', error);
+        setWaiverMessage({kind:'error',text:msg}); toast.error(msg);
       } finally {
         setSaving(false);
       }
@@ -292,11 +294,10 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
 
   const waiverAction = async (w: CreditWaiver, action: 'reverse' | 'delete') => {
     if (!shopId || saving) return;
-    const verb = action === 'reverse' ? 'Reverse' : 'Delete';
-    if (!window.confirm(
-      `${verb} this ${formatCurrency(Number(w.amount))} waiver? The customer balance will increase back. `
-      + 'No cash, online, Askari or any finance account will change.')) return;
-    setSaving(true);
+    if (pendingWaiverAction?.id !== w.id || pendingWaiverAction.action !== action) {
+      setPendingWaiverAction({id:w.id,action}); return;
+    }
+    setSaving(true); setWaiverMessage(null);
     try {
       const reason = action === 'reverse' ? 'Waiver reversed by admin' : 'Waiver deleted by admin';
       const result = action === 'reverse'
@@ -305,11 +306,14 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
       notifyTableChanged('credits');
       notifyTableChanged('customers');
       notifyTableChanged('expenses');
-      toast.success(`Waiver ${action === 'reverse' ? 'reversed' : 'deleted'}. Balance is now ${formatCurrency(result.customerBalance)}. No cash/account changed.`);
+      const msg = `Waiver ${action === 'reverse' ? 'reversed' : 'deleted'}. Balance is now ${formatCurrency(result.customerBalance)}. No cash/account changed.`;
+      setWaiverMessage({kind:'success',text:msg}); toast.success(msg); setPendingWaiverAction(null);
       setEditingWaiver(null);
       await loadWaivers();
     } catch (error: unknown) {
-      toast.error(friendlyError(error, `The waiver could not be ${action === 'reverse' ? 'reversed' : 'deleted'}.`));
+      const msg = friendlyError(error, `The waiver could not be ${action === 'reverse' ? 'reversed' : 'deleted'}.`);
+      console.error('[CreditWaiver] action failed', error);
+      setWaiverMessage({kind:'error',text:msg}); toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -593,6 +597,22 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
             </div>
           )}
 
+          {isWaiver && waiverMessage && (
+            <div role={waiverMessage.kind==='error'?'alert':'status'} className={cn('rounded-2xl border p-3 text-sm font-bold', waiverMessage.kind==='error'?'border-rose-300 bg-rose-50 text-rose-900':'border-emerald-300 bg-emerald-50 text-emerald-900')}>{waiverMessage.text}</div>
+          )}
+          {isWaiver && waiverConfirm && selectedCustomer && (
+            <div className="rounded-2xl border border-violet-300 bg-violet-50 p-4 space-y-2" role="group" aria-label="Confirm credit waiver">
+              <p className="text-sm font-black text-violet-950">{editingWaiver?'Edit waiver':'Waive'} {formatCurrency(Number(formData.amount)||0)} for {selectedCustomer.name}?</p>
+              <p className="text-xs text-violet-800">Credit balance {formatCurrency(Number(selectedCustomer.creditBalance)||0)} → {formatCurrency(Math.max(0,(Number(selectedCustomer.creditBalance)||0)+(editingWaiver?.status==='posted'?Number(editingWaiver.amount):0)-(Number(formData.amount)||0)))}. Non-cash: NO cash, online, Askari or finance account changes. Credit Waiver expense recorded for P&amp;L.</p>
+              <button type="button" className="text-xs font-bold text-violet-700 underline" onClick={()=>setWaiverConfirm(false)}>Cancel</button>
+            </div>
+          )}
+          {isWaiver && pendingWaiverAction && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 text-sm font-bold text-amber-900" role="group" aria-label="Confirm waiver action">
+              Click {pendingWaiverAction.action} again to confirm. Balance will increase back; no cash/account changes.
+              <button type="button" className="ml-2 underline" onClick={()=>setPendingWaiverAction(null)}>Cancel</button>
+            </div>
+          )}
           <button
             type="submit"
             disabled={saving || !shopId}
@@ -606,7 +626,7 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
               (saving || !shopId) && "opacity-50 cursor-not-allowed"
             )}
           >
-            {saving ? 'Processing...' : activeTab === 'taken' ? 'Confirm Payment' : activeTab === 'waiver' ? (editingWaiver ? 'Save Waiver Edit' : 'Confirm Waiver — No Account Effect') : 'Confirm Credit'}
+            {saving ? 'Processing waiver…' : activeTab === 'taken' ? 'Confirm Payment' : activeTab === 'waiver' ? (waiverConfirm ? 'Yes, Confirm Waiver — No Account Effect' : editingWaiver ? 'Save Waiver Edit' : 'Confirm Waiver — No Account Effect') : 'Confirm Credit'}
           </button>
         </form>
       </div>

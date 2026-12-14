@@ -270,7 +270,7 @@ export const BALANCE_SHEET_CHART = [
   { code: '1600', name: 'Fixed Assets', section: 'fixedAssets', normalBalance: 'Debit' },
   { code: '1610', name: 'Accumulated Depreciation', section: 'fixedAssets', normalBalance: 'Credit (contra-asset)' },
   { code: '2000', name: 'Vendor Payables (open bills)', section: 'currentLiabilities', normalBalance: 'Credit' },
-  { code: '2010', name: 'Inter-shop Payable', section: 'currentLiabilities', normalBalance: 'Credit' },
+  { code: '2020', name: 'Inter-shop Payable', section: 'currentLiabilities', normalBalance: 'Credit' },
   { code: '2100', name: 'Loans / Amounts Owed to People', section: 'currentLiabilities', normalBalance: 'Credit' },
   { code: '2200', name: 'Customer Advances / Credit Balances', section: 'currentLiabilities', normalBalance: 'Credit' },
   { code: '2300', name: 'Other Current Liabilities', section: 'currentLiabilities', normalBalance: 'Credit' },
@@ -383,6 +383,8 @@ export function computeBalanceSheet(
     if (key === 'inventory') return 'inventory';
     if (key === 'customer-receivables') return 'customerReceivables';
     if (key === 'customer-advances') return 'customerAdvances';
+    if (/inter-shop payable/i.test(label)) return 'interShopPayable';
+    if (/inter-shop receivable/i.test(label)) return 'interShopReceivable';
     if (key === 'vendor-payables') return 'vendorPayables';
     if (key.startsWith('partner-capital:')) return 'partnerCapital';
     if (key === 'current-year-profit') return 'currentYearProfitLoss';
@@ -466,7 +468,7 @@ export function computeBalanceSheet(
     const section: BalanceSheetSection = cls === 'currentLiability'
       ? 'currentLiabilities' : 'currentAssets';
     const code = inter
-      ? (cls === 'currentLiability' ? '2010' : '1210')
+      ? (cls === 'currentLiability' ? '2020' : '1110')
       : cls === 'cash' ? '1000'
         : cls === 'online' ? (a.type === 'primaryOnline' ? '1010' : '1020')
           : cls === 'otherCurrentAsset' ? '1400' : '2300';
@@ -703,7 +705,7 @@ export function computeBalanceSheet(
     const openingLabel = e.counterpartyName
       && !e.accountName.toLowerCase().includes(e.counterpartyName.toLowerCase())
       ? `${e.accountName} — ${e.counterpartyName}` : e.accountName;
-    lines.push(makeLine(key, e.accountCode, openingLabel,
+    lines.push(makeLine(key, e.accountType === 'interShopPayableAdjustment' || e.accountType === 'interShopPayable' ? '2020' : e.accountType === 'interShopReceivableAdjustment' || e.accountType === 'interShopReceivable' ? '1110' : e.accountCode, openingLabel,
     e.section, group.drafts,
     e.accountType === 'loanPayable' && e.section === 'nonCurrentLiabilities'
       ? 'Long-term loan / term loan · opening balance in Chart of Accounts'
@@ -1023,7 +1025,11 @@ export function balanceSheetExportLines(result: BalanceSheetResult): BalanceShee
 }
 
 /** Barakahu editable draft proposal. Never auto-posted. */
-export function barakahuBalanceSheetTemplate(shopId: string) {
+export const BARAKAHU_HOSTELCITY_PAYABLE_TARGET = 123035;
+export function interShopPayableAdjustmentAmount(target: number, livePayable: number): number {
+  return Math.round((Number(target || 0) - Number(livePayable || 0)) * 100) / 100;
+}
+export function barakahuBalanceSheetTemplate(shopId: string, liveHostelcityPayable?: number) {
   const partner = (key: string, name: string, sharePercent: number) => ({
     id: `bs-partner:${shopId}:${key}`, shopId, name, sharePercent,
     note: 'Barakahu partner share; no separate partner capital',
@@ -1065,9 +1071,15 @@ export function barakahuBalanceSheetTemplate(shopId: string) {
       entry('loan-fawad', '2160', 'Long-term Loans / Term Loans', 'nonCurrentLiabilities',
         'loanPayable', 130000, 'Fawad Bhai',
         'Pending final. Afnan paid full Rs 130,000: Rs 50,000 from Hostelcity + Rs 80,000 taken from Fawad; Afnan pending Rs 0'),
-      entry('hostelcity-payable-adjustment', '2010', 'Inter-shop Payable Adjustment',
-        'currentLiabilities', 'interShopPayableAdjustment', 3000, 'Hostelcity Shop',
-        'Final Hostelcity pending Rs 123,035 less VapeTrax Hostelcity Payable Rs 120,035; non-cash correction, no account effect'),
+      ...(liveHostelcityPayable == null
+        || interShopPayableAdjustmentAmount(BARAKAHU_HOSTELCITY_PAYABLE_TARGET, liveHostelcityPayable) !== 0
+        ? [entry('hostelcity-payable-adjustment', '2020', 'Inter-shop Payable Adjustment',
+            'currentLiabilities', 'interShopPayableAdjustment',
+            liveHostelcityPayable == null ? 3000
+              : interShopPayableAdjustmentAmount(BARAKAHU_HOSTELCITY_PAYABLE_TARGET, liveHostelcityPayable),
+            'Hostelcity Shop',
+            `Final Hostelcity pending Rs 123,035 less live VapeTrax Hostelcity Payable Rs ${(liveHostelcityPayable ?? 120035).toLocaleString('en-PK')}; only the difference is imported, non-cash, no account effect`)]
+        : []),
     ],
   };
 }

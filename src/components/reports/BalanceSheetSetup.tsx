@@ -130,12 +130,16 @@ export const BalanceSheetSetup: React.FC = () => {
             <p className="text-xs text-slate-500">
               {isHostelcity
                 ? 'Draft values are editable and never auto-posted. Partners Talha 50% (capital Rs 500,000) / Basit 25% (capital Rs 300,000) / Maaz 25% (capital Rs 0, no investment), security deposit Rs 30,000, fixed assets estimate Rs 150,000. AbdurRafay Rs 14,200 and Talha ledger Rs 121,121.36 both default to Term Loan / long-term loan (user confirmed). Classification can still be changed before import. No cash/account effect.'
-                : 'Draft values are editable and never auto-posted. Confirm imports partners, security deposit, fixed-assets estimate, pending loans and Rs 3,000 Hostelcity payable adjustment. No cash/account effect.'}
+                : 'Draft values are editable and never auto-posted. Confirm imports partners, security deposit, fixed-assets estimate and pending loans. Hostelcity payable adjustment is only target Rs 123,035 minus live Hostelcity Payable (skipped when live already equals target). No cash/account effect.'}
             </p>
             {isBarakahu && !draft && (
               <button className={btn} onClick={() => {
                 setDraftImportStep('idle'); setDraftImportMessage(''); setActionMessage(null);
-                setDraft(barakahuBalanceSheetTemplate(shopId!));
+                setDraft(barakahuBalanceSheetTemplate(shopId!, (() => {
+                  const acct = (bundle?.ownRaw?.financeAccounts || []).find((a: any) =>
+                    a.accountClass === 'currentLiability' && /hostelcity payable/i.test(a.name || ''));
+                  return acct ? Math.abs(Number(acct.balance) || 0) : undefined;
+                })()));
               }}>
                 Load editable Barakahu draft
               </button>

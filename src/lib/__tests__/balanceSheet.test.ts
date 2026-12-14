@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  barakahuBalanceSheetTemplate, combineBalanceSheets, computeBalanceSheet,
+  barakahuBalanceSheetTemplate, combineBalanceSheets, computeBalanceSheet, interShopPayableAdjustmentAmount,
 } from '../balanceSheetCalc';
 import { computePayables } from '../payablesCalc';
 
@@ -231,4 +231,20 @@ test('Hostelcity draft classifications remain selectable before import', async (
   }).entries.find(e => e.id.endsWith(':hostelcity-talha-ledger'))!;
   assert.deepEqual([capital.section, capital.accountType, capital.accountCode],
     ['equity', 'partnerCapital', '3010']);
+});
+
+test('Barakahu live Hostelcity Payable already 123035: adjustment skipped, no double count', () => {
+  assert.equal(interShopPayableAdjustmentAmount(123035, 120035), 3000);
+  assert.equal(interShopPayableAdjustmentAmount(123035, 123035), 0);
+  const t = barakahuBalanceSheetTemplate('barakahu', 123035);
+  assert.equal(t.entries.some(e => e.accountType === 'interShopPayableAdjustment'), false);
+  const input = barakahuInput();
+  input.financeAccounts = input.financeAccounts.map((a:any) =>
+    a.id === 'hostel-payable' ? { ...a, balance: -123035 } : a);
+  input.openingEntries = t.entries;
+  const r = computeBalanceSheet(input, '2026-12-14');
+  assert.equal(r.currentLiabilities, 167845);
+  assert.equal(r.totalLiabilities, 840845);
+  assert.equal(r.lines.some(l => l.code === '2010'), false);
+  assert.equal(r.lines.filter(l => l.code === '2020').reduce((sum,l)=>sum+l.amount,0), 123035);
 });

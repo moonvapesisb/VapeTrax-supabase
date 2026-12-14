@@ -106,7 +106,7 @@ export const RERUN_UNSAFE = new Map([
   ['20261212060000_credit_entry_delete.sql', 'it would undo Muse SQL 18 waiver refusal in delete_credit_entry'],
   // Muse SQL 21 replaces reverse/delete opening-entry with COA-sync
   // versions. Re-running SQL 19 alone would remove that sync.
-  ['20261214130000_muse_balance_sheet.sql', 'it would undo Muse SQL 21 COA opening-balance reverse/delete sync'],
+  ['20261214130000_muse_balance_sheet.sql', 'it would undo Muse SQL 21 COA opening-balance sync and Muse SQL 22 inter-shop adjustment correction'],
 ]);
 
 /** Every migration in supabase/migrations, in filename (= apply) order. */

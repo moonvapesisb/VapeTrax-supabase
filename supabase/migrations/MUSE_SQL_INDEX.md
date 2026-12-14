@@ -36,6 +36,8 @@ Naming rule:
 
 | 21 | `20261214150000_muse_coa_opening_balance.sql` | COA-only opening balance: atomic COA account + non-cash opening entry + mapping, existing imported entry updated in place, zero/reverse/delete sync; no finance effect | Not run yet |
 
+| 22 | `20261214160000_muse_intershop_adjustment_correction.sql` | Inter-shop payable adjustment = target 123035 minus live Hostelcity Payable; existing double-count adjustment reversed non-cash, COA 2020 not Customer Advances | Not run yet |
+
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
 Other SQL folders (`diagnostics`, `tests`, `ops`, `rehearsal`, `clone`) contain checks, tests, snapshots and clone/setup scripts. They are not production migrations and must not be run blindly in live Supabase.

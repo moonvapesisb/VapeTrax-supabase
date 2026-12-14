@@ -38,3 +38,5 @@ Applied in filename order in the Supabase SQL Editor.
 - **Return payment method**: Sales recorded with `paymentMethod = 'return'` do not create finance ledger entries (a dedicated Refund flow is tracked separately out of scope).
 
 Never run `20261214130000_muse_balance_sheet.sql` again after Muse SQL 21 is applied; it would restore reverse/delete opening-entry functions without Chart of Accounts opening-balance sync.
+
+- `20261214160000_muse_intershop_adjustment_correction.sql` — Muse SQL 22, not run yet. Barakahu inter-shop adjustment only target Rs 123,035 minus live Hostelcity Payable; existing double-count reversed non-cash, classified COA 2020 Inter-shop Payable. Run after Muse SQL 19/21. Never run Muse SQL 19 alone once SQL 22 is applied.
