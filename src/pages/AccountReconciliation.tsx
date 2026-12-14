@@ -181,8 +181,9 @@ export const AccountReconciliation: React.FC = () => {
   const exCashAccount = cashAccounts.find(a => a.id === exCashAccountId);
   const exOnlineAccount = onlineAccounts.find(a => a.id === exOnlineAccountId);
   // Bank-group derivation for the total host, from the linked summary.
-  // Selectors always keep the own-share balance; only the online section
-  // card additionally shows the Askari total with its derivation.
+  // Selectors and the own-share card always keep the own-share balance;
+  // the combined total is a separate Online Accounts reconciliation card
+  // (Hostelcity only) to match the actual Askari bank statement.
   const bankGroupDerivation = (() => {
     if (!isAdmin || !shopId) return null;
     const own = onlineAccounts.find(a => isBankGroupAccount(a) &&
@@ -728,15 +729,15 @@ export const AccountReconciliation: React.FC = () => {
                 ? bankGroupDerivation : null;
               return (
               <div key={a.id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4">
-                <p className="font-bold text-slate-800">{a.name}</p>
+                <p className="font-bold text-slate-800">{a.name}{derivation ? ' — own share' : ''}</p>
                 <p className="text-2xl font-extrabold text-slate-900 tabular-nums">
-                  {rs(derivation ? derivation.total : a.balance)}
+                  {rs(a.balance)}
                 </p>
                 {derivation ? (
                   <p className="text-xs font-semibold text-teal-700">
-                    Askari total {rs(derivation.total)} = this shop share {rs(derivation.ownShare)} + {derivation.otherShopName} share {rs(derivation.otherShare)}
-                    {' '}(other share as of {new Date(derivation.fetchedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}).
-                    Exchange uses this shop share only.
+                    Askari Bank Hostelcity own share {rs(derivation.ownShare)}.
+                    Askari Combined Total {rs(derivation.total)} is shown separately for bank-statement reconciliation.
+                    Exchange uses this own share only.
                   </p>
                 ) : isBankGroupAccount(a) ? (
                   <p className="text-xs text-slate-500">This shop Askari share only.</p>
@@ -751,6 +752,17 @@ export const AccountReconciliation: React.FC = () => {
               </div>
               );
             })}
+            {isAdmin && bankGroupDerivation && (
+              <div className="rounded-2xl border border-teal-300 bg-teal-50 p-4">
+                <p className="font-bold text-slate-800">Askari Combined Total — bank statement</p>
+                <p className="text-2xl font-extrabold text-teal-800 tabular-nums">{rs(bankGroupDerivation.total)}</p>
+                <p className="text-xs font-semibold text-teal-700">
+                  Askari Bank Hostelcity (own share) {rs(bankGroupDerivation.ownShare)} + {bankGroupDerivation.otherShopName} share {rs(bankGroupDerivation.otherShare)}
+                  {' '}(other share as of {new Date(bankGroupDerivation.fetchedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}).
+                </p>
+                <p className="text-xs text-slate-500">One Askari account for both shops. Reconcile this combined total to the actual bank statement; each shop share reconciles per shop. Owner/Admin only · not added to This Shop online total.</p>
+              </div>
+            )}
           </div>
           <h3 className="text-sm font-bold text-slate-900 mt-6 mb-2">Cash accounts</h3>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

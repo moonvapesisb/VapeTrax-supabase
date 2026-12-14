@@ -285,13 +285,12 @@ const Dashboard: React.FC = () => {
   );
   const bankGroup = financeTotals.bankGroup;
   const bankGroupDerivationText = bankGroup
-    ? `Askari total ${formatCurrency(bankGroup.total)} = this shop share ${formatCurrency(bankGroup.ownShare)} + ${bankGroup.otherShopName} share ${formatCurrency(bankGroup.otherShare)}`
+    ? `Askari Combined Total ${formatCurrency(bankGroup.total)} = Askari Bank Hostelcity (own share) ${formatCurrency(bankGroup.ownShare)} + ${bankGroup.otherShopName} share ${formatCurrency(bankGroup.otherShare)} — for bank-statement reconciliation only, not added to This Shop totals`
     : null;
   const ownOtherAccounts = accessibleBanksAll
     .filter(b => b.ownerShopId === shopId)
     .sort((a, b) => Number(isBankGroupAccount(b)) - Number(isBankGroupAccount(a)));
-  const ownOtherAccountsTotal = ownOtherAccounts.reduce((sum, b) => sum + (Number(b.balance) || 0), 0) +
-    (bankGroup?.otherShare ?? 0);
+  const ownOtherAccountsTotal = ownOtherAccounts.reduce((sum, b) => sum + (Number(b.balance) || 0), 0);
   const saleDetailsByBucket = buildDashboardSaleDetails(periodSales, activePeriod, products);
   const selectedBucket = trend.buckets.find(b => b.key === selectedBucketKey) || null;
   const selectedBucketSales = selectedBucket ? (saleDetailsByBucket.get(selectedBucket.key) || []) : [];
@@ -456,8 +455,8 @@ const Dashboard: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             {[
               { title: 'Cash Total — This Shop', value: financeTotals.cash, detail: 'Own Cash-class accounts only', cls: 'border-l-emerald-500' },
-              { title: 'Online Total — This Shop', value: financeTotals.online, detail: bankGroupDerivationText ? `Incl. ${bankGroupDerivationText}` : 'Own Online-class accounts only, incl. Askari share', cls: 'border-l-cyan-500' },
-              { title: 'Cash + Online — This Shop', value: financeTotals.cashOnline, detail: bankGroupDerivationText ? `Incl. ${bankGroupDerivationText}` : 'Own accounts only', cls: 'border-l-violet-600' },
+              { title: 'Online Total — This Shop', value: financeTotals.online, detail: bankGroup ? `Incl. Askari Bank Hostelcity own share ${formatCurrency(bankGroup.ownShare)} only` : 'Own Online-class accounts only, incl. Askari share', cls: 'border-l-cyan-500' },
+              { title: 'Cash + Online — This Shop', value: financeTotals.cashOnline, detail: bankGroup ? `Own accounts only, incl. Askari own share ${formatCurrency(bankGroup.ownShare)}` : 'Own accounts only', cls: 'border-l-violet-600' },
               { title: 'Receivable Total — This Shop', value: receivableTotal, detail: `Inter-shop/other assets ${formatCurrency(financeTotals.receivableAccounts)} + customer credit ${formatCurrency(customerReceivable)}${receivableCollected ? ` − receivable received ${formatCurrency(receivableCollected)}` : ''}`, cls: 'border-l-amber-500' },
               { title: 'Payable Total — This Shop', value: payableTotal, detail: `Vendor bills ${formatCurrency(payables.byKind.vendorBill)} · loans/people ${formatCurrency(payables.byKind.openingEntry + payables.byKind.coaAccount + payables.byKind.person + payables.byKind.fundAddition)} · inter-shop/current ${formatCurrency(payables.byKind.financeAccount)}${payablesError ? ` · ${payablesError}` : ''}`, cls: 'border-l-rose-500' },
             ].map(card => (
@@ -467,6 +466,18 @@ const Dashboard: React.FC = () => {
                 <p className="text-[11px] text-slate-500 mt-2">{card.detail}</p>
               </div>
             ))}
+          </div>
+        )}
+
+        {isAdmin && bankGroup && (
+          <div className="glass-card p-5 border-l-4 border-l-teal-500">
+            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Askari — One Bank Account, Separate Shop Shares</p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3 text-sm">
+              <div><p className="text-slate-500">Askari Bank Hostelcity (own share)</p><p className="text-xl font-black">{formatCurrency(bankGroup.ownShare)}</p></div>
+              <div><p className="text-slate-500">{bankGroup.otherShopName} share</p><p className="text-xl font-black">{formatCurrency(bankGroup.otherShare)}</p></div>
+              <div><p className="text-slate-500">Askari Combined Total (bank statement)</p><p className="text-xl font-black text-teal-700">{formatCurrency(bankGroup.total)}</p></div>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-2">{bankGroupDerivationText}. Online Total above uses the own share only.</p>
           </div>
         )}
 

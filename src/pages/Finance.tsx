@@ -128,10 +128,9 @@ const Finance: React.FC = () => {
         });
         let lines = accounts.map((a: any) => ({ name: a.name, balance: Number(a.balance) || 0 }));
         let openingTotal = accounts.reduce((sum: number, a: any) => sum + (Number(a.balance) || 0), 0);
-        // Bank-group total host: opening cash+online includes the full
-        // Askari total, so add the other shop share from the linked
-        // summary and show the derivation on the Askari line. Non-host
-        // and cashier views count only the own share (already included).
+        // Bank-group: forecast opening uses this shop's Askari share only.
+        // Host additionally labels the separate combined total for
+        // bank-statement reconciliation; it is never added to opening.
         const ownGroup = accounts.find((a: any) => a.bankGroupKey &&
           String(a.bankGroupTotalShopId || '') === shopId);
         if (isAdmin && ownGroup) {
@@ -147,11 +146,10 @@ const Finance: React.FC = () => {
               if (!other) continue;
               const ownShare = Math.round(Number(ownGroup.balance) || 0);
               const otherShare = Math.round(Number(other.balance) || 0);
-              openingTotal += otherShare;
               lines = lines.map((l) => l.name === ownGroup.name
                 ? {
-                    name: `${ownGroup.name} — Askari total = this shop share ${formatCurrency(ownShare)} + ${branch.shopName || 'Other shop'} share ${formatCurrency(otherShare)}`,
-                    balance: ownShare + otherShare,
+                    name: `${ownGroup.name} — own share (Askari Combined Total ${formatCurrency(ownShare + otherShare)} = own ${formatCurrency(ownShare)} + ${branch.shopName || 'Other shop'} ${formatCurrency(otherShare)}, reconciliation only)`,
+                    balance: ownShare,
                   }
                 : l);
               break;

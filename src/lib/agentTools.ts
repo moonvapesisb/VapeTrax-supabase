@@ -1704,13 +1704,13 @@ export async function executeAgentTool(
                 ? `${a.name} (${view.shopLabelById.get(a.ownerShopId) ?? 'Shared'})`
                 : a.name,
             category: FINANCE_ACCOUNT_TYPE_LABELS[a.type as FinanceAccountType] ?? a.type,
-            balance: isGroupTotal && bankGroup ? bankGroup.total : a.balance,
+            balance: a.balance, // own Askari share; combined total separate below
             ...(isBankGroupAccount(a) && a.ownerShopId === ctx.shopId
               ? {
                   askariShare: a.balance,
                   ...(isGroupTotal && bankGroup
                     ? {
-                        askariTotal: bankGroup.total,
+                        askariCombinedTotal: bankGroup.total,
                         otherShopShare: bankGroup.otherShare,
                         otherShopName: bankGroup.otherShopName,
                       }

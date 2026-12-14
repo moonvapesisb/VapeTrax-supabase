@@ -149,7 +149,7 @@ test('sale details group receipts/items behind trend buckets and reconcile', () 
 });
 
 
-test('bank-group host dashboard online includes other share; non-host and cashier do not', () => {
+test('bank-group host dashboard online uses own share only, combined separate; non-host and cashier do not', () => {
   const hostAccounts = [
     { id: 'hc-cash', ownerShopId: 'hostelcity', type: 'shopCash', accountClass: 'cash', balance: 27660 },
     { id: 'hc-online', ownerShopId: 'hostelcity', type: 'primaryOnline', accountClass: 'online', balance: 2750 },
@@ -161,8 +161,8 @@ test('bank-group host dashboard online includes other share; non-host and cashie
   ]}];
   const host = computeDashboardFinanceTotals(hostAccounts, summaries, 'hostelcity', true);
   assert.equal(host.cash, 27660);
-  assert.equal(host.online, 2750 + 4350);
-  assert.equal(host.cashOnline, 34760);
+  assert.equal(host.online, 2750 + 4150); // own share only, not combined 4350
+  assert.equal(host.cashOnline, 34560);
   assert.deepEqual(host.bankGroup, {
     groupKey: 'askari', ownShare: 4150, otherShare: 200, total: 4350,
     otherShopName: 'Moon Vapes Barakahu', isTotalHost: true,

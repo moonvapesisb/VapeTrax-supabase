@@ -191,7 +191,7 @@ const ManageCash: React.FC = () => {
   const bankGroupSummary = linkedSummaries.find((b) =>
     (b.accounts ?? []).some((a) => isBankGroupAccount(a)));
   const bankGroupDerivationText = bankGroup && bankGroup.isTotalHost
-    ? `incl. Askari total ${formatCurrency(bankGroup.total)} = this shop share ${formatCurrency(bankGroup.ownShare)} + ${bankGroup.otherShopName} share ${formatCurrency(bankGroup.otherShare)}` +
+    ? `Incl. Askari Bank Hostelcity own share ${formatCurrency(bankGroup.ownShare)} only. Askari Combined Total ${formatCurrency(bankGroup.total)} = own share ${formatCurrency(bankGroup.ownShare)} + ${bankGroup.otherShopName} share ${formatCurrency(bankGroup.otherShare)} (bank-statement reconciliation, not added again)` +
       (bankGroupSummary ? ` (other share as of ${new Date(bankGroupSummary.fetchedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })})` : '')
     : null;
   // Other share as a transfer destination (rebalancing), from the linked
@@ -349,9 +349,9 @@ const ManageCash: React.FC = () => {
       isOwned && acc.type === 'secondaryBank' && Math.round(Number(acc.balance) || 0) === 0;
     const isGroup = isBankGroupAccount(acc) && isOwned;
     const showGroupTotal = Boolean(isGroup && bankGroup?.isTotalHost);
-    const displayBalance = showGroupTotal && bankGroup
-      ? bankGroup.total
-      : financeDisplayBalance(acc);
+    // Own-share card always shows the own share; combined total is a
+    // separate reconciliation card, never this card's balance.
+    const displayBalance = financeDisplayBalance(acc);
     return (
       <div
         key={acc.id}
@@ -377,7 +377,7 @@ const ManageCash: React.FC = () => {
                 )}
                 {isGroup && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-teal-100 text-teal-700">
-                    {showGroupTotal ? 'Askari total' : 'Askari share'}
+                    {showGroupTotal ? 'Askari own share' : 'Askari share'}
                   </span>
                 )}
                 {acc.counterpartyShopId && (
@@ -415,14 +415,15 @@ const ManageCash: React.FC = () => {
           )}
           {showGroupTotal && bankGroup && (
             <p className="text-[11px] text-slate-500 mt-1">
-              Askari total {formatCurrency(bankGroup.total)} = this shop share {formatCurrency(bankGroup.ownShare)} + {bankGroup.otherShopName} share {formatCurrency(bankGroup.otherShare)}.
-              Payments debit this shop share {formatCurrency(bankGroup.ownShare)} only.
+              Askari Bank Hostelcity — own share {formatCurrency(bankGroup.ownShare)}.
+              Askari Combined Total {formatCurrency(bankGroup.total)} (own + {bankGroup.otherShopName} share {formatCurrency(bankGroup.otherShare)}) is shown separately below for bank-statement reconciliation.
+              Payments debit this own share only.
             </p>
           )}
           {isGroup && !showGroupTotal && (
             <p className="text-[11px] text-slate-500 mt-1">
               {isBankGroupHost
-                ? 'This shop Askari share. The Askari total appears once the linked shop summary loads.'
+                ? 'This shop Askari share. The Askari Combined Total appears once the linked shop summary loads.'
                 : "This shop's Askari share only. Payments debit this share."}
             </p>
           )}
@@ -611,7 +612,7 @@ const ManageCash: React.FC = () => {
           <p className="text-[11px] text-slate-500 mt-2">Linked shop accounts are listed at the end.</p>
           {bankGroup?.isTotalHost && (
             <p className="text-[11px] font-semibold text-teal-700 mt-1">
-              Incl. {bankGroup.otherShopName} Askari share {formatCurrency(bankGroup.otherShare)}, already counted in This Shop Askari total.
+              Incl. {bankGroup.otherShopName} Askari share {formatCurrency(bankGroup.otherShare)} (that shop's own share; combined Askari total is separate).
             </p>
           )}
           {ownGroupAccount && !isBankGroupHost && (
@@ -625,7 +626,7 @@ const ManageCash: React.FC = () => {
           <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.bothShopsCashOnlineTotal)}</p>
           <p className="text-[11px] text-slate-500 mt-2">
             {bankGroup?.isTotalHost
-              ? `This shop incl. Askari total ${formatCurrency(totals.ownShopCashOnlineTotal)} + Other shop ${formatCurrency(totals.otherShopCashOnlineTotal)} − ${bankGroup.otherShopName} Askari share ${formatCurrency(bankGroup.otherShare)} counted once.`
+              ? `This shop ${formatCurrency(totals.ownShopCashOnlineTotal)} (Askari own share only) + Other shop ${formatCurrency(totals.otherShopCashOnlineTotal)} (its Askari share) — each share counted once. Askari Combined Total ${formatCurrency(bankGroup.total)} reconciles to the bank statement.`
               : ownGroupAccount && !isBankGroupHost
                 ? 'Visible total from this shop — excludes amounts not shown to this shop.'
                 : 'Combined Total (Cash + Online only)'}
@@ -651,6 +652,18 @@ const ManageCash: React.FC = () => {
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {cashOnlineAccounts.map(renderAccountCard)}
+          {isAdmin && bankGroup?.isTotalHost && (
+            <div className="glass-card p-5 border border-teal-300 bg-teal-50/40">
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-teal-100 text-teal-700">Reconciliation only</span>
+              <h3 className="text-lg font-bold text-slate-900 mt-2">Askari Combined Total</h3>
+              <p className="text-xs text-slate-500">One Askari bank account — both shop shares</p>
+              <p className="text-3xl font-black mt-3 text-teal-800">{formatCurrency(bankGroup.total)}</p>
+              <p className="text-[11px] text-slate-600 mt-1">
+                Askari Bank Hostelcity (own share) {formatCurrency(bankGroup.ownShare)} + {bankGroup.otherShopName} share {formatCurrency(bankGroup.otherShare)}.
+                Reconcile this combined total to the actual Askari bank statement. It is not added to This Shop Cash + Online (own share already counted there).
+              </p>
+            </div>
+          )}
         </div>
       </section>
 
@@ -764,7 +777,7 @@ const ManageCash: React.FC = () => {
                                 {financeAccessScope({ type: acc.type, name: acc.name, accessScope: acc.accessScope, bankGroupKey: acc.bankGroupKey }) === 'adminOnly' ? ' · Owner/Admin only' : ''}
                                 {acc.counterpartyShopId ? ' · Inter-shop' : ''}
                                 {isBankGroupAccount(acc) && bankGroup?.isTotalHost
-                                  ? ' · Askari share, counted in This Shop Askari total'
+                                  ? ' · Askari share (in Askari Combined Total)'
                                   : isBankGroupAccount(acc) ? ' · Askari share' : ''}
                               </p>
                             </div>
@@ -793,7 +806,7 @@ const ManageCash: React.FC = () => {
             </p>
             <p className="text-xs text-slate-500">
               {bankGroup?.isTotalHost
-                ? `This shop incl. Askari total ${formatCurrency(totals.ownShopCashOnlineTotal)} + Other shop ${formatCurrency(totals.otherShopCashOnlineTotal)} − ${bankGroup.otherShopName} Askari share ${formatCurrency(bankGroup.otherShare)} counted once. Assets/liabilities excluded.`
+                ? `This shop ${formatCurrency(totals.ownShopCashOnlineTotal)} (Askari own share only) + Other shop ${formatCurrency(totals.otherShopCashOnlineTotal)} — each Askari share counted once. Assets/liabilities excluded.`
                 : ownGroupAccount && !isBankGroupHost
                   ? `This shop ${formatCurrency(totals.ownShopCashOnlineTotal)} + Other shop visible ${formatCurrency(totals.otherShopCashOnlineTotal)}. Visible total — excludes amounts not shown to this shop. Assets/liabilities excluded.`
                   : `This shop ${formatCurrency(totals.ownShopCashOnlineTotal)} + Other shop ${formatCurrency(totals.otherShopCashOnlineTotal)}. Assets/liabilities excluded.`}

@@ -35,10 +35,11 @@ type SummaryLike = {
  * Dashboard finance totals are strictly the signed-in shop's own accounts.
  * Linked/other-shop summaries are otherwise ignored: a shared account owned
  * by another shop is not this shop's money, while a shared account owned by
- * this shop counts once. The one exception is the bank-group (Askari)
- * total: when this shop is the total host, the other shop's share from the
- * linked summary is added to Online so the dashboard shows the full bank
- * total with its derivation. A non-host shop counts only its own share.
+ * this shop counts once. Bank-group (Askari): Online/Cash+Online use only
+ * this shop's own Askari share. When this shop is the total host
+ * (Hostelcity), bankGroup carries the separate combined total
+ * (own + other share) for bank-statement reconciliation only — it is
+ * never added into Online. A non-host shop gets no combined figure.
  * Cashier view is Shop Cash only and excludes owner/admin-only accounts even
  * if a previous admin login left them in the local cache.
  */
@@ -78,7 +79,6 @@ export function computeDashboardFinanceTotals(
       if (!other) continue;
       const ownShare = Math.round(num(ownGroupAccount.balance));
       const otherShare = Math.round(num(other.balance));
-      t.online += otherShare;
       t.bankGroup = {
         groupKey: String(ownGroupAccount.bankGroupKey),
         ownShare,

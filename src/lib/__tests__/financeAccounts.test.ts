@@ -664,9 +664,11 @@ test('account classification excludes receivable/payable from cash+online totals
   }];
 
   const totals = computeCombinedTotal(hostelcity, linked, 'hostelcity', true);
-  // Host display includes the Askari total (4150 + 200); both-shops counts
-  // the Barakahu share exactly once: 34760 + 25750 - 200 = 60310.
-  assert.equal(totals.ownShopCashOnlineTotal, 34760);
+  // Host own total uses own Askari share only (27660+2750+4150=34560);
+  // combined Askari total 4350 is separate reconciliation derivation.
+  // Both-shops counts each share once: 34560 + 25750 = 60310.
+  assert.equal(totals.ownShopCashOnlineTotal, 34560);
+  assert.equal(totals.accessibleBanks, 4150);
   assert.equal(totals.otherShopCashOnlineTotal, 25750);
   assert.equal(totals.bothShopsCashOnlineTotal, 60310);
   assert.deepEqual(totals.bankGroup, {

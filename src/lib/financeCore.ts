@@ -381,13 +381,13 @@ export function reconcileFinanceAccounts(
  * Legacy linked summaries without an accounts array fall back to
  * cash+primary plus visible shared accounts for that shop.
  *
- * Bank-group (Askari) model: the host shop's own cash+online display
- * includes the full bank total (own share + other share, from the linked
- * summary or a locally cached other-share row), and the both-shops total
- * subtracts the other share once so it is counted exactly once. A
- * non-host shop never counts the host share: if stale summary/cache data
- * still carries it, it is excluded from the other-shop display, giving a
- * visible both-shops total. Cashiers see Shop Cash only, no derivation.
+ * Bank-group (Askari) model: one bank account, separate share balance per
+ * shop. Each shop's own cash+online uses ONLY its own share. The host
+ * (Hostelcity) additionally gets a combined-total derivation (own share +
+ * other share) for bank-statement reconciliation; that combined figure is
+ * never added into the host's own total. Both-shops counts each share once
+ * (own total + other-shop total). A non-host shop never counts/sees the
+ * host share or combined total. Cashiers see Shop Cash only.
  */
 export function computeCombinedTotal(
   accounts: ReadonlyArray<FinanceAccountRow>,
@@ -543,15 +543,11 @@ export function computeCombinedTotal(
         otherShopName: summaryOtherGroup?.shopName ?? 'Other shop',
         isTotalHost,
       };
-      if (isTotalHost) {
-        ownShopCashOnlineTotal = ownRawCashOnlineTotal + otherShare;
-        accessibleBanks += otherShare;
-        bothShopsCashOnlineTotal =
-          ownShopCashOnlineTotal + otherShopCashOnlineTotal - otherShare;
-      }
-      // Non-host: own display is the own share only (already in the raw
-      // total) and the host share was excluded from the other display
-      // above, so both-shops is the visible total.
+      // Host and non-host alike: own total already contains only the own
+      // share. Combined Askari total stays a separate reconciliation
+      // derivation (bankGroup.total), never added to own/accessible totals.
+      // Both-shops = own + other-shop (each share once); for a non-host
+      // the host share was excluded above, so it is the visible total.
     }
   }
 
