@@ -156,6 +156,6 @@ export function isLoanPayable(item: {
 }): boolean {
   if (item.isLoan) return true;
   const hay = `${item.category || ''} ${item.label || ''}`.toLowerCase();
-  return /term loan|long-term loan|loan payable|loans received|loan —|loan -/.test(hay)
+  return /term loan|long-term loan|current loans|person loan|loan payable|loans received|loan —|loan -/.test(hay)
     && !/receivable/.test(hay);
 }

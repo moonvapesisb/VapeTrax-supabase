@@ -331,6 +331,7 @@ const Dashboard: React.FC = () => {
     liabilityPayments: payablesData?.liabilityPayments || [],
     liabilityCharges: payablesData?.liabilityCharges || [],
     chartOfAccounts: payablesData?.chartOfAccounts || [],
+    coaMappings: payablesData?.coaMappings || [],
     customers: customers || [],
   });
   const payableTotal = payablesData ? payables.total
@@ -512,7 +513,7 @@ const Dashboard: React.FC = () => {
                 error={payablesError || vendorPayableError} payHref="/cash" />
             </div>
             <div className="xl:sticky xl:top-4">
-              <LoansPanel items={payables.items}
+              <LoansPanel items={payables.items} payableTotal={payableTotal}
                 error={payablesError || vendorPayableError} payHref="/cash" />
             </div>
           </div>

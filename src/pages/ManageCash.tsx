@@ -18,6 +18,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopPermissions } from '../lib/permissions';
@@ -96,6 +97,7 @@ type ModalState =
 
 const ManageCash: React.FC = () => {
   const { shopId, currentUser, userRole } = useAuth();
+  const [searchParams] = useSearchParams();
   const { isAdmin, isShopAdmin } = useShopPermissions();
 
   const accountsRaw = useLiveQuery(() => db.financeAccounts.toArray(), []);
@@ -243,8 +245,20 @@ const ManageCash: React.FC = () => {
     liabilityPayments: payablesData?.liabilityPayments || [],
     liabilityCharges: payablesData?.liabilityCharges || [],
     chartOfAccounts: payablesData?.chartOfAccounts || [],
+    coaMappings: payablesData?.coaMappings || [],
     customers: [],
   }), [payablesData, ownAccounts]);
+  const payTargetKey = searchParams.get('payTarget');
+  const payTargetOpened = React.useRef('');
+  useEffect(() => {
+    if (!isAdmin || !payTargetKey || !payablesData) return;
+    if (payTargetOpened.current === payTargetKey) return;
+    const item = payables.items.find(i => i.key === payTargetKey);
+    if (item) {
+      payTargetOpened.current = payTargetKey;
+      setModal({ kind: 'payLiability', item });
+    }
+  }, [isAdmin, payTargetKey, payablesData, payables.items]);
   const visibleAccountIds = useMemo(
     () => new Set(visibleAccounts.map((a) => a.id)),
     [visibleAccounts],

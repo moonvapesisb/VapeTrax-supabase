@@ -45,6 +45,7 @@ export interface PayablesInput {
   liabilityPayments?: BalanceSheetLiabilityPayment[];
   liabilityCharges?: any[];
   chartOfAccounts?: any[];
+  coaMappings?: any[];
   customers?: any[];
   today?: string;
 }
@@ -143,12 +144,16 @@ export function computePayables(input: PayablesInput): {
     items.push({
       key: `financeAccount:${a.id}`, kind: 'financeAccount', targetId: a.id,
       label: a.name,
-      category: a.counterpartyShopId || /payable/i.test(a.name)
-        ? 'Inter-shop payable' : 'Current liability account',
+      category: /loan/i.test(`${a.name} ${a.accountClass || ''}`)
+        ? 'Current Loans / Loan Payable'
+        : a.counterpartyShopId || /payable/i.test(a.name)
+          ? 'Inter-shop payable' : 'Current liability account',
       amount: owed, originalAmount: round2(owed + paid), paidAmount: paid,
       dueDate: null, startDate: day(a.createdAt), ageDays: age(day(a.createdAt), today),
       overdue: false, adminOnly: a.accessScope === 'adminOnly' || !!a.counterpartyShopId,
       interShop: !!a.counterpartyShopId || /payable/i.test(a.name),
+      person: a.counterpartyName || undefined,
+      isLoan: /loan/i.test(`${a.name} ${a.accountClass || ''}`),
       entries: finish([
         { id: `finance-opening:${a.id}`, date: a.createdAt || null, description: 'Liability account balance before liability payments', detail: a.name, amount: round2(owed + paid) },
         ...paymentEntries('financeAccount', a.id),
@@ -164,18 +169,25 @@ export function computePayables(input: PayablesInput): {
       && !['currentLiabilities', 'nonCurrentLiabilities'].includes(e.section)) continue;
     const paid = paidFor('openingEntry', e.id);
     const owed = round2(num(e.amount) + chargedFor('openingEntry',e.id) - paid);
+    const ledgerTaken = Array.isArray(e.ledgerEntries)
+      ? round2(e.ledgerEntries.reduce((sum, item) => sum + num(item.taken), 0)) : 0;
+    const ledgerGiven = Array.isArray(e.ledgerEntries)
+      ? round2(e.ledgerEntries.reduce((sum, item) => sum + num(item.given), 0)) : 0;
+    const openingDue = day((e as any).dueDate);
     if (owed <= 0) continue;
     items.push({
       key: `openingEntry:${e.id}`, kind: 'openingEntry', targetId: e.id,
       label: e.counterpartyName ? `${e.accountName} — ${e.counterpartyName}` : e.accountName,
       category: e.accountType === 'vendorPayable' ? 'Accounts Payable / Vendor Payable'
         : e.accountType === 'partnerCurrentAccount' ? 'Partner Current Account'
-        : e.accountType === 'loanPayable' ? 'Long-term Loans / Term Loans'
+        : e.accountType === 'loanPayable' ? (e.section === 'nonCurrentLiabilities' ? 'Long-term Loans / Term Loans' : 'Current Loans / Loan Payable')
         : e.accountType.includes('interShop') ? 'Inter-shop payable adjustment'
           : 'Opening / manual liability',
-      amount: owed, originalAmount: round2(num(e.amount)), paidAmount: paid,
-      dueDate: null, startDate: e.openingDate, ageDays: age(e.openingDate, today),
-      overdue: false, adminOnly: true,
+      amount: owed,
+      originalAmount: ledgerTaken > 0 ? round2(ledgerTaken + chargedFor('openingEntry',e.id)) : round2(num(e.amount) + chargedFor('openingEntry',e.id)),
+      paidAmount: round2(ledgerGiven + paid),
+      dueDate: openingDue, startDate: e.openingDate, ageDays: age(e.openingDate, today),
+      overdue: !!openingDue && openingDue < today, adminOnly: true,
       interShop: e.accountType.includes('interShop'),
       person: e.counterpartyName || undefined,
       isLoan: e.accountType === 'loanPayable',
@@ -221,10 +233,10 @@ export function computePayables(input: PayablesInput): {
     items.push({
       key: `fundAddition:${f.id}`, kind: 'fundAddition', targetId: f.id,
       label: `${f.sourceType === 'loanReceived' ? 'Loan' : f.sourceType === 'customerAdvance' ? 'Customer advance' : 'Other funds'} — ${f.sourceName || 'Source not named'}`,
-      category: 'Add Funds liability', amount: owed,
+      category: f.sourceType === 'loanReceived' ? 'Current Loans / Loan Received (Add Funds)' : 'Add Funds liability', amount: owed,
       originalAmount: round2(num(f.amount)+chargedFor('fundAddition',f.id)), paidAmount: paid,
-      dueDate: null, startDate: start, ageDays: age(start, today),
-      overdue: false, adminOnly: true, interShop: false,
+      dueDate: day((f as any).dueDate), startDate: start, ageDays: age(start, today),
+      overdue: !!day((f as any).dueDate) && day((f as any).dueDate)! < today, adminOnly: true, interShop: false,
       person: f.sourceName || undefined,
       isLoan: f.sourceType === 'loanReceived',
       entries: finish([
@@ -260,6 +272,19 @@ export function computePayables(input: PayablesInput): {
     const key = `${c.sourceType}:${c.sourceId}`;
     standalone.set(key,[...(standalone.get(key)||[]),c]);
   }
+  // COA loan opening balances with no charges and no mapping to a live
+  // opening/fund/person source are payable once (mapped COA is display
+  // only; its source item above already carries the amount).
+  const mappedCoaIds = new Set((input.coaMappings || [])
+    .filter((m:any) => m.isActive !== false).map((m:any) => m.coaId));
+  for (const coa of input.chartOfAccounts || []) {
+    if (coa.isActive === false || coa.statement !== 'balanceSheet') continue;
+    if (!['currentLiabilities','nonCurrentLiabilities'].includes(coa.section)) continue;
+    if (!/loan|term loan|long-term/i.test(`${coa.name} ${coa.accountClass || ''}`)) continue;
+    if (mappedCoaIds.has(coa.id) || !num(coa.openingBalance)) continue;
+    const key = `coaAccount:${coa.id}`;
+    if (!standalone.has(key)) standalone.set(key, []);
+  }
   for (const [key,list] of standalone) {
     const [kind,targetId] = key.split(/:(.+)/).filter(Boolean) as [PayableKind,string];
     const coa = (input.chartOfAccounts||[]).find((c:any)=>c.id===targetId);
@@ -270,14 +295,18 @@ export function computePayables(input: PayablesInput): {
     if (owed <= 0) continue;
     items.push({
       key, kind, targetId,
-      label: list[0].sourceLabel || coa?.name || targetId,
-      category: kind==='coaAccount' ? 'COA loan/payable' : 'Person payable',
+      label: list[0]?.sourceLabel || coa?.name || targetId,
+      category: kind==='coaAccount'
+        ? (coa?.section === 'nonCurrentLiabilities'
+          ? 'Long-term Loans / Term Loans (COA)' : 'Current Loans / Loan Payable (COA)')
+        : 'Person Loan / Payable',
       amount: owed, originalAmount: round2(base+charged), paidAmount: paid,
-      dueDate: null, startDate: day(list[0].chargeDate),
-      ageDays: age(day(list[0].chargeDate),today), overdue:false,
+      dueDate: day(coa?.dueDate || list[0]?.dueDate), startDate: day(list[0]?.chargeDate || coa?.createdAt),
+      ageDays: age(day(list[0]?.chargeDate || coa?.createdAt),today),
+      overdue: !!day(coa?.dueDate || list[0]?.dueDate) && day(coa?.dueDate || list[0]?.dueDate)! < today,
       adminOnly:true, interShop:false,
       person: kind === 'person' ? targetId : (coa?.counterpartyName || undefined),
-      isLoan: /loan/i.test(`${list[0].sourceLabel || ''} ${coa?.name || ''} ${coa?.accountClass || ''}`),
+      isLoan: kind === 'person' || /loan|term loan|long-term/i.test(`${list[0]?.sourceLabel || ''} ${coa?.name || ''} ${coa?.accountClass || ''}`),
       entries: finish([
         ...(base ? [{id:`coa-opening:${targetId}`,date:null,description:'COA opening balance',detail:coa?.code||'',amount:round2(base)}] : []),
         ...chargeEntries(kind,targetId), ...paymentEntries(kind,targetId),
@@ -297,3 +326,25 @@ export function computePayables(input: PayablesInput): {
   return { items, byKind, total: round2(items.reduce((s, i) => s + i.amount, 0)) };
 }
 
+
+
+export type LoanGroup = 'longTerm' | 'current';
+export function loanGroup(item: PayableItem): LoanGroup {
+  return /long-term|term loan|non-current/i.test(`${item.category} ${item.label}`)
+    ? 'longTerm' : 'current';
+}
+export function summarizeLoans(items: PayableItem[]) {
+  const loans = items.filter(i => i.isLoan);
+  const sum = (list: PayableItem[], pick: (i: PayableItem) => number) =>
+    round2(list.reduce((total, i) => total + pick(i), 0));
+  const longTerm = loans.filter(i => loanGroup(i) === 'longTerm');
+  const current = loans.filter(i => loanGroup(i) === 'current');
+  return {
+    loans, longTerm, current,
+    total: sum(loans, i => i.amount),
+    longTermTotal: sum(longTerm, i => i.amount),
+    currentTotal: sum(current, i => i.amount),
+    principalTotal: sum(loans, i => i.originalAmount),
+    paidTotal: sum(loans, i => i.paidAmount),
+  };
+}

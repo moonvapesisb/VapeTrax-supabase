@@ -41,11 +41,12 @@ export async function fetchPayablesData(shopId: string): Promise<{
   liabilityPayments: LiabilityPayment[];
   liabilityCharges: any[];
   chartOfAccounts: any[];
+  coaMappings: any[];
   credits: any[];
   creditSales: any[];
   allowanceProfiles: any[];
 }> {
-  const [bills, vendors, opening, funds, payments, charges, coa,
+  const [bills, vendors, opening, funds, payments, charges, coa, coaMappings,
     credits, creditSales, allowanceProfiles] = await Promise.all([
     fetchBills(shopId),
     fetchVendors(shopId).catch(() => []),
@@ -68,6 +69,8 @@ export async function fetchPayablesData(shopId: string): Promise<{
     (supabase as any).from('chart_of_accounts').select('*').eq('shopId',shopId)
       .order('code')
       .then((r:any)=>{ if(r.error) throw new Error(r.error.message||'Chart of Accounts could not load. Run Muse SQL 19.'); return r.data??[]; }),
+    (supabase as any).from('coa_mappings').select('*').eq('shopId',shopId)
+      .then((r:any)=>{ if(r.error) throw new Error(r.error.message||'COA mappings could not load. Run Muse SQL 19.'); return r.data??[]; }),
     // Receivables detail: ledger entries + employee classification.
     // Failures degrade to balance-only rows, never block Payables.
     fetchManualCredits(shopId).catch(() => []),
@@ -86,6 +89,7 @@ export async function fetchPayablesData(shopId: string): Promise<{
     liabilityPayments: payments,
     liabilityCharges: charges,
     chartOfAccounts: coa,
+    coaMappings,
     credits,
     creditSales,
     allowanceProfiles,
