@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildCashPosition, buildElectricity, buildEmployeeAllowance,
-  buildUpcomingRecurring, buildStockAlerts,
+  buildUpcomingRecurring, buildStockAlerts, filterReportExpenses,
 } from '../../../api/daily-report';
 
 test('Hostelcity Askari combined separate, own total not double-counted', () => {
@@ -41,6 +41,9 @@ test('electricity cycle day/total/average/max with amount; missing setup explici
   assert.equal(r.totalAmountEstimated, 4000);
   assert.equal(r.averageUnitsPerDay, 26.67);
   assert.deepEqual(r.maximumDay, { date: '2026-12-03', units: 35, amountEstimated: 1750 });
+  assert.deepEqual(r.minimumDay, { date: '2026-12-02', units: 20, amountEstimated: 1000 });
+  assert.deepEqual(r.dailySeries.map((d: any) => [d.date, d.units]),
+    [['2026-12-02', 20], ['2026-12-03', 35], ['2026-12-04', 25]]);
   const missing = buildElectricity([], [], [], '2026-12-04');
   assert.equal(missing.status, 'setup_missing');
   assert.equal(missing.totalAmountEstimated, null);
@@ -48,6 +51,14 @@ test('electricity cycle day/total/average/max with amount; missing setup explici
     [{ meterId: 'm1', readingDate: '2026-12-04', readingValue: 1080 }], [], '2026-12-04');
   assert.equal(gap.dayUnits, null); // multi-day interval never split
   assert.equal(gap.totalUnitsTillDate, 80);
+  assert.equal(gap.maximumDay, null); assert.equal(gap.minimumDay, null);
+  assert.equal(gap.dailySeries.length, 0);
+  assert.match(gap.basisNote, /never split/);
+  const one = buildElectricity([meter], [
+    { meterId: 'm1', readingDate: '2026-12-13', readingValue: 1076.8 },
+    { meterId: 'm1', readingDate: '2026-12-14', readingValue: 1080 }], [], '2026-12-14');
+  assert.equal(one.maximumDay.units, 3.2); assert.equal(one.minimumDay.units, 3.2);
+  assert.match(one.basisNote, /same day/);
 });
 
 test('allowance combined over-usage, day this-shop, no codes', () => {
@@ -156,4 +167,13 @@ test('cash reconciliation + meter reading status both states', () => {
     { meterId: 'm1', readingDate: '2026-12-13', readingValue: 1295 }], [], '2026-12-14');
   assert.equal(notEntered.readingEntered, false);
   assert.equal(notEntered.readingLabel, 'ELECTRICITY UNITS NOT ADDED');
+});
+
+test('credit waiver excluded from shareholder report expenses/total only', () => {
+  const items = filterReportExpenses([
+    { category: 'Miscellaneous', amount: 50 },
+    { category: 'Credit Waiver', amount: 36 },
+    { category: 'Employee Allowance', amount: 130 }]);
+  assert.deepEqual(items.map((i: any) => i.amount), [50, 130]);
+  assert.equal(items.reduce((s: number, i: any) => s + i.amount, 0), 180);
 });

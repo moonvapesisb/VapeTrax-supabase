@@ -279,7 +279,8 @@ export function buildElectricity(meters: any[], readings: any[],
     message: 'Electricity setup missing: no active electricity meter. Add meter, last bill/reading and tariff in Utilities.',
     dayUnits: null, dayAmountEstimated: null, totalUnitsTillDate: null,
     totalAmountEstimated: null, averageUnitsPerDay: null,
-    maximumDay: null, meters: [], readingEntered: false,
+    maximumDay: null, minimumDay: null, dailySeries: [], intervals: [],
+    amountNote: null, basisNote: null, meters: [], readingEntered: false,
     readingStatus: 'not_entered',
     readingLabel: 'ELECTRICITY UNITS NOT ADDED', readings: [],
   };
@@ -311,11 +312,16 @@ export function buildElectricity(meters: any[], readings: any[],
     const maximumDay = oneDay.length
       ? oneDay.reduce((best, i) => i.units > best.units ? i : best)
       : null;
-    const totalAmount = totalUnits === null ? null : estimateElectricity(totalUnits, m);
-    const dayAmount = dayInterval && totalUnits !== null && totalAmount !== null
-      ? round2(totalAmount - (estimateElectricity(
-          Math.max(0, totalUnits - dayInterval.units), m) ?? totalAmount))
+    const minimumDay = oneDay.length
+      ? oneDay.reduce((best, i) => i.units < best.units ? i : best)
       : null;
+    const totalAmount = totalUnits === null ? null : estimateElectricity(totalUnits, m);
+    const marginalAmount = (units: number) => totalUnits !== null && totalAmount !== null
+      ? round2(totalAmount - (estimateElectricity(
+          Math.max(0, totalUnits - units), m) ?? totalAmount)) : null;
+    const dailySeries = oneDay.map((i) => ({ date: i.toDate, units: i.units,
+      amountEstimated: marginalAmount(i.units) }));
+    const dayAmount = dayInterval ? marginalAmount(dayInterval.units) : null;
     const actual = (actualBills || []).filter((b) => b.meterId === m.id &&
       String(b.periodEnd).slice(0, 10) <= dateStr)
       .sort((a, b) => String(b.periodEnd).localeCompare(String(a.periodEnd)))[0];
@@ -337,9 +343,19 @@ export function buildElectricity(meters: any[], readings: any[],
         ? round2(totalUnits / elapsedDays) : null,
       elapsedDays,
       maximumDay: maximumDay ? { date: maximumDay.toDate, units: maximumDay.units,
-        amountEstimated: totalUnits !== null && totalAmount !== null
-          ? round2(totalAmount - (estimateElectricity(
-              Math.max(0, totalUnits - maximumDay.units), m) ?? totalAmount)) : null } : null,
+        amountEstimated: marginalAmount(maximumDay.units) } : null,
+      minimumDay: minimumDay ? { date: minimumDay.toDate, units: minimumDay.units,
+        amountEstimated: marginalAmount(minimumDay.units) } : null,
+      dailySeries, intervals,
+      amountNote: dayAmount === 0 && totalAmount !== null && totalAmount > 0
+        ? 'Day amount Rs 0 is marginal: cycle total is driven by fixed/minimum charges in tariff, not that day units alone.'
+        : null,
+      basisNote: oneDay.length
+        ? `Maximum/minimum based on ${oneDay.length} consecutive-day reading(s)` +
+          (oneDay.length === 1 ? ' only — maximum and minimum are the same day until more daily readings are added.' : '.') +
+          (intervals.some((i) => i.days > 1)
+            ? ' Multi-day intervals are shown in intervals and never split into guessed daily units.' : '')
+        : 'No consecutive-day readings yet, so maximum/minimum daily units are unavailable; multi-day intervals are never split.',
       latestInterval, tariffConfigured: tariffConfigured(m),
       latestActualBill: actual ? { periodStart: String(actual.periodStart).slice(0, 10),
         periodEnd: String(actual.periodEnd).slice(0, 10),
@@ -352,6 +368,16 @@ export function buildElectricity(meters: any[], readings: any[],
     ? null : round2(meterRows.reduce((s: number, r: any) => s + num(r[key]), 0));
   const maxRow = meterRows.filter((r) => r.maximumDay)
     .sort((a, b) => (b.maximumDay!.units - a.maximumDay!.units))[0];
+  const minRow = meterRows.filter((r) => r.minimumDay)
+    .sort((a, b) => (a.minimumDay!.units - b.minimumDay!.units))[0];
+  const seriesByDate = new Map<string, { date: string; units: number; amountEstimated: number | null }>();
+  for (const r of meterRows) for (const d of r.dailySeries) {
+    const cur = seriesByDate.get(d.date) || { date: d.date, units: 0, amountEstimated: 0 };
+    cur.units = round2(cur.units + d.units);
+    cur.amountEstimated = cur.amountEstimated === null || d.amountEstimated === null
+      ? null : round2(cur.amountEstimated + d.amountEstimated);
+    seriesByDate.set(d.date, cur);
+  }
   return {
     status: meterRows.every((r) => !r.issues.length) ? 'ok' : 'partial',
     date: dateStr,
@@ -363,6 +389,11 @@ export function buildElectricity(meters: any[], readings: any[],
     totalAmountEstimated: sumOrNull('totalAmountEstimated'),
     averageUnitsPerDay: sumOrNull('averageUnitsPerDay'),
     maximumDay: maxRow?.maximumDay || null,
+    minimumDay: minRow?.minimumDay || null,
+    dailySeries: [...seriesByDate.values()].sort((a, b) => a.date.localeCompare(b.date)),
+    intervals: meterRows.flatMap((r) => r.intervals.map((i: any) => ({ meterName: r.name, ...i }))),
+    amountNote: meterRows.map((r) => r.amountNote).filter(Boolean).join(' ') || null,
+    basisNote: meterRows.map((r) => r.basisNote).filter(Boolean).join(' ') || null,
     readingEntered: meterRows.every((r) => r.latestReading?.date === dateStr),
     readingStatus: meterRows.every((r) => r.latestReading?.date === dateStr)
       ? 'entered' : 'not_entered',
@@ -377,6 +408,12 @@ export function buildElectricity(meters: any[], readings: any[],
   };
 }
 
+/** Shareholder-report presentation only: Credit Waiver accounting
+ * entry remains in P&L/Balance Sheet, but is not shown in report. */
+export function filterReportExpenses<T extends { category?: string }>(items: T[]): T[] {
+  return (items || []).filter((e) =>
+    String(e.category || '').trim().toLowerCase() !== 'credit waiver');
+}
 function creditPartOf(s: any): number {
   if (s.paymentMethod === 'credit') return num(s.totalAmount);
   if (s.paymentMethod !== 'split') return 0;
@@ -729,7 +766,7 @@ export default async function handler(req: any, res: any) {
         .limit(1000);
       if (!res.error) accruedBills = res.data || [];
     } catch { /* bills/expenseDate not present yet */ }
-    const expenseItems = [
+    const expenseItems = filterReportExpenses([
       ...(expenses || []).map((e: any) => ({
         category: e.category, description: e.description, amount: num(e.amount),
         expenseDate: e.expenseDate || null, paymentDate: e.paymentDate || null,
@@ -742,7 +779,7 @@ export default async function handler(req: any, res: any) {
         servicePeriodStart: b.servicePeriodStart || null,
         servicePeriodEnd: b.servicePeriodEnd || null, source: 'accruedBill',
       })),
-    ];
+    ]);
 
     const { data: accounts, error: accountError } = await supabase
       .from('finance_accounts')
@@ -1014,7 +1051,7 @@ export default async function handler(req: any, res: any) {
       cashReconciliationStatus,
       customerCashExchange,
       fundsAdded,
-      creditWaivers,
+      creditWaivers: null, // excluded from shareholder report presentation
     });
   } catch {
     return res.status(500).json({ error: 'Report query failed' });
