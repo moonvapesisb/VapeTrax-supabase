@@ -21,6 +21,7 @@ import {
   Split,
   Edit
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { deleteSaleWithReversal } from '../lib/salesReversal';
 import { useDocumentOnce } from '../hooks/useSupabaseOnce';
 import { formatCurrency, cn } from '../lib/utils';
@@ -47,9 +48,6 @@ const saleTime = (sale: any): number => {
   const t = Date.parse(String(sale?.saleDate ?? ''));
   return Number.isFinite(t) ? t : NaN;
 };
-
-/** Editing a sale and removing one item are paused until they become server commands (Phase 4). */
-const EDIT_PAUSED_TIP = 'Paused: delete and ring again';
 
 /** Rows drawn at once. The totals always use every loaded sale. */
 const ROWS_PER_PAGE = 300;
@@ -102,6 +100,7 @@ const loadSalesRange = async (shopId: string, startIso: string, endIso: string) 
 };
 
 const Sales: React.FC = () => {
+  const navigate = useNavigate();
   const { shopId, currentUser, userRole } = useAuth();
   const { customers } = useData();
   const [hasSearched, setHasSearched] = useState(true);
@@ -322,6 +321,49 @@ const Sales: React.FC = () => {
     announceDeleted('sales', deleted.map(s => s.id));
     for (const sale of deleted) {
       void refreshAfterSaleReversal(shopId, sale).catch(err => console.warn('[Sales] Refresh after delete failed', err));
+    }
+  };
+
+  /**
+   * Edit a receipt (shop admin only, same gate as delete). The list may be
+   * stale, so the sale is read again by id + shop before the edit form opens;
+   * a sale that is gone refreshes the list instead of editing a ghost.
+   */
+  const handleEdit = async (sale: any) => {
+    if (!canDeleteSales) {
+      toast.error(REASONS.deleteSale);
+      return;
+    }
+    if (sale.paymentMethod === 'return') {
+      toast.error('Return receipts cannot be edited.');
+      return;
+    }
+    if (!shopId || busyRef.current.has(sale.id)) return;
+    markBusy([sale.id], true);
+    try {
+      const { data: freshSale, error } = await supabase
+        .from('sales')
+        .select('*')
+        .eq('id', sale.id)
+        .eq('shopId', shopId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!freshSale) {
+        toast.error('This sale no longer exists. The list has been refreshed.');
+        refetchSales();
+        return;
+      }
+      if (freshSale.paymentMethod === 'return') {
+        toast.error('Return receipts cannot be edited.');
+        refetchSales();
+        return;
+      }
+      navigate('/sales/new', { state: { editSale: freshSale } });
+    } catch (error: any) {
+      console.error(error);
+      toast.error(`The sale could not be opened for editing: ${friendlyError(error)}`);
+    } finally {
+      markBusy([sale.id], false);
     }
   };
 
@@ -810,7 +852,7 @@ const Sales: React.FC = () => {
                         "flex items-center justify-end gap-2 transition-opacity",
                         busy ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                       )}>
-                        {busy && <span className="text-xs font-semibold text-slate-400">Deleting...</span>}
+                        {busy && <span className="text-xs font-semibold text-slate-400">Working...</span>}
                         <button 
                           onClick={() => setShowInvoiceModal(sale)}
                           disabled={busy}
@@ -821,15 +863,14 @@ const Sales: React.FC = () => {
                         </button>
                         {canDeleteSales && (
                           <>
-                            {/* Edit is paused until it becomes a server command (Phase 4). */}
-                            <span
-                              role="img"
-                              aria-label={`Edit sale: ${EDIT_PAUSED_TIP}`}
-                              title={EDIT_PAUSED_TIP}
-                              className="p-2 text-slate-200 cursor-not-allowed"
+                            <button
+                              onClick={() => handleEdit(sale)}
+                              disabled={busy}
+                              className="p-2 text-slate-400 hover:text-violet-600 hover:bg-violet-50 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                              title="Edit Sale"
                             >
                               <Edit size={18} />
-                            </span>
+                            </button>
                             <button 
                               onClick={() => handleDelete(sale)}
                               disabled={busy}
@@ -876,8 +917,13 @@ const Sales: React.FC = () => {
           sale={showInvoiceModal} 
           customer={customers.find(c => c.id === showInvoiceModal.customerId)}
           busy={busyIds.has(showInvoiceModal.id)}
-          onClose={() => setShowInvoiceModal(null)} 
-          editPaused={canDeleteSales}
+          onClose={() => setShowInvoiceModal(null)}
+          canEdit={canDeleteSales}
+          onEdit={() => {
+            const sale = showInvoiceModal;
+            setShowInvoiceModal(null);
+            void handleEdit(sale);
+          }}
         />
       )}
       <ConfirmBulkDeleteModal
@@ -904,10 +950,9 @@ const Sales: React.FC = () => {
 
 /**
  * busy: a request for this sale is running, so the modal cannot be closed or
- * printed until it finishes. editPaused: show (to admins) that editing and
- * removing an item are paused.
+ * printed until it finishes. canEdit (shop admin only) shows the Edit button.
  */
-const InvoiceModal: React.FC<{ sale: any, customer: any, busy?: boolean, editPaused?: boolean, onClose: () => void }> = ({ sale, customer, busy = false, editPaused = false, onClose }) => {
+const InvoiceModal: React.FC<{ sale: any, customer: any, busy?: boolean, canEdit?: boolean, onEdit?: () => void, onClose: () => void }> = ({ sale, customer, busy = false, canEdit = false, onEdit, onClose }) => {
   const { shopId } = useAuth();
   const { document: settings } = useDocumentOnce<any>(shopId ? 'settings' : null, shopId, 'shopId');
 
@@ -922,14 +967,19 @@ const InvoiceModal: React.FC<{ sale: any, customer: any, busy?: boolean, editPau
         <div className="p-6 border-b border-gray-100 flex items-center justify-between sticky top-0 bg-white z-10 print:hidden">
           <div>
             <h2 className="text-xl font-bold text-gray-800">Invoice #{sale.id?.slice(-6).toUpperCase()}</h2>
-            {editPaused && (
-              <p className="text-xs text-gray-400 mt-1" title={EDIT_PAUSED_TIP}>
-                Edit and Remove item are paused: delete the sale and ring it again.
-              </p>
-            )}
           </div>
           <div className="flex items-center gap-2">
             {busy && <span className="text-xs font-semibold text-gray-400">Working...</span>}
+            {canEdit && (
+              <button
+                onClick={onEdit}
+                disabled={busy}
+                className="flex items-center gap-2 px-4 py-2 bg-white border border-violet-200 text-violet-700 rounded-lg hover:bg-violet-50 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Edit size={18} />
+                Edit
+              </button>
+            )}
             <button 
               onClick={handlePrint}
               disabled={busy}

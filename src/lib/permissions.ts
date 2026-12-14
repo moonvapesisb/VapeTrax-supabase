@@ -31,6 +31,8 @@ export interface ShopPermissions {
   /** The admin the shop belongs to, as the database checks it. */
   isShopAdmin: boolean;
   canDeleteSales: boolean;
+  /** Editing a sale receipt is the same shop-admin rule as deleting one. */
+  canEditSales: boolean;
   canChangeSettings: boolean;
   canSeePersonalExpenses: boolean;
   /** App rule: products and stock are managed by the admin. */
@@ -54,6 +56,7 @@ export function permissionsFor(userRole: string | null | undefined, shopId: stri
     isCashier,
     isShopAdmin,
     canDeleteSales: isShopAdmin,
+    canEditSales: isShopAdmin,
     canChangeSettings: isShopAdmin,
     canSeePersonalExpenses: isShopAdmin,
     canManageProducts: isAdmin,
