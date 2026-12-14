@@ -57,6 +57,32 @@ await migrate(db, {
         values ('rec-existing','${A}','vendor-salary','Rent','Existing rent',
                 10000,'monthly',20,'2027-01-20',true)
         on conflict (id) do nothing;
+        -- Protected system expenses that exist before SQL 23: their
+        -- guards blocked the first live backfill attempt.
+        insert into public.expenses
+          (id,"shopId",category,description,amount,"expenseDate",
+           "paidFromAccountId","vendorId","allowanceUsageId",
+           "createdAt","updatedAt")
+        values ('exp-allowance-dec','${A}','Employee Allowance',
+                'Sabtain allowance',81,'2026-12-13T05:00:00Z',
+                null,null,'usage-sabtain-dec',now(),now())
+        on conflict (id) do nothing;
+        insert into public.expenses
+          (id,"shopId",category,description,amount,"expenseDate",
+           "paidFromAccountId","vendorId","creditWaiverId",
+           "createdAt","updatedAt")
+        values ('exp-waiver-dec','${A}','Credit Waiver',
+                'Sabtain November waiver',36,'2026-12-14T05:00:00Z',
+                null,null,'waiver-sabtain-nov',now(),now())
+        on conflict (id) do nothing;
+        insert into public.expenses
+          (id,"shopId",category,description,amount,"expenseDate",
+           "paidFromAccountId","vendorId","cashReconciliationId",
+           "createdAt","updatedAt")
+        values ('exp-recon-dec','${A}','Cash Shortage',
+                'Day-end shortage',50,'2026-12-13T05:00:00Z',
+                '${cashId}',null,'recon-dec-13',now(),now())
+        on conflict (id) do nothing;
       `);
       cashBefore = Number((await d.query(
         'select balance::float8 b from public.finance_accounts where id=$1',
@@ -97,6 +123,54 @@ ok('existing recurring defaults same month (offset 0)',
       where id='rec-existing'`)).o) === 0);
 ok('migration backfill no cash/tx change',
   await balance() === cashBefore && await txCount() === txBefore);
+
+// Protected system expenses backfilled (first live attempt failed
+// here): service period filled, amount/date/link untouched,
+// non-cash allowance/waiver keep paymentDate null, reconciliation
+// expense paid from cash gets paymentDate = expenseDate.
+for (const [id, amount, linkCol, link] of [
+  ['exp-allowance-dec', 81, 'allowanceUsageId', 'usage-sabtain-dec'],
+  ['exp-waiver-dec', 36, 'creditWaiverId', 'waiver-sabtain-nov'],
+  ['exp-recon-dec', 50, 'cashReconciliationId', 'recon-dec-13'],
+]) {
+  const row = await q1(`select amount::float8 amount,"expenseDate",
+    "paymentDate","servicePeriodStart"::text s,"servicePeriodEnd"::text e,
+    "${linkCol}" link from public.expenses where id=$1`, [id]);
+  ok(`backfill protected expense ${id}`,
+    row.s === '2026-12-01' && row.e === '2026-12-31'
+    && row.amount === amount && row.link === link
+    && (id === 'exp-recon-dec'
+      ? day(row.paymentDate) === day(row.expenseDate)
+      : row.paymentDate === null));
+}
+// Guards not weakened by migration session flags: even a
+// service-period-only direct update stays blocked afterwards.
+await expectError('allowance service-period-only update still blocked', () =>
+  db.query(`update public.expenses
+              set "servicePeriodStart"='2026-11-01',
+                  "servicePeriodEnd"='2026-11-30'
+             where id='exp-allowance-dec'`), /Employee Allowance expense/);
+await expectError('allowance amount edit still blocked', () =>
+  db.query(`update public.expenses set amount=999
+             where id='exp-allowance-dec'`), /Employee Allowance expense/);
+await expectError('allowance amount+service edit still blocked', () =>
+  db.query(`update public.expenses
+              set amount=999,"servicePeriodStart"='2026-10-01',
+                  "servicePeriodEnd"='2026-10-31'
+             where id='exp-allowance-dec'`), /Employee Allowance expense/);
+await expectError('allowance delete still blocked', () =>
+  db.query(`delete from public.expenses where id='exp-allowance-dec'`),
+  /Employee Allowance expense/);
+await expectError('waiver amount edit still blocked', () =>
+  db.query(`update public.expenses set amount=999
+             where id='exp-waiver-dec'`), /Credit Waiver expense/);
+await expectError('reconciliation amount edit still blocked', () =>
+  db.query(`update public.expenses set amount=999
+             where id='exp-recon-dec'`), /Account Reconciliation/);
+ok('protected expenses unchanged after blocked edits',
+  Number((await q1(`select amount::float8 a from public.expenses
+                     where id='exp-allowance-dec'`)).a) === 81
+  && await balance() === cashBefore && await txCount() === txBefore);
 
 // Correct existing Dec salary expense to November: recognition moves,
 // payment date/account/balance/tx count unchanged.

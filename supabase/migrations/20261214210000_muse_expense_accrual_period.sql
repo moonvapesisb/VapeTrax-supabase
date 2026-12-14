@@ -1,5 +1,7 @@
 -- Created by Muse (Sheru) — Muse SQL 23: Expense accrual / service period (salary)
--- Status: NOT RUN YET. Run in Supabase before deploying the matching app build.
+-- Status: NOT RUN YET (first live attempt rolled back on the
+-- Employee Allowance expense guard; nothing applied). Run in
+-- Supabase before deploying the matching app build.
 -- Nov salary paid/due 10 Dec recognises 30 Nov; Dec salary due 10 Jan
 -- accrues 31 Dec as an unpaid bill. Payment settles payable only.
 -- Migration backfills dates only: no cash/account/balance changes.
@@ -64,6 +66,17 @@ update public.bills
     or "servicePeriodStart" is null
     or "servicePeriodEnd" is null;
 
+-- Protected system expenses (Employee Allowance, Credit Waiver,
+-- Account Reconciliation) block direct UPDATE via guard triggers.
+-- This backfill changes only service-period/payment-date metadata,
+-- so set their existing reversal flags transaction-locally for this
+-- one fixed UPDATE, then clear them immediately. Guards themselves
+-- are not weakened: amount/date/account/link edits and deletes
+-- remain blocked outside the proper reversal flows.
+select set_config('app.allowance_reversal', '1', true),
+       set_config('app.reconciliation_reversal', '1', true),
+       set_config('app.credit_waiver_reversal', '1', true);
+
 update public.expenses e
    set "servicePeriodStart" = coalesce(e."servicePeriodStart",
          date_trunc('month', (e."expenseDate" at time zone 'Asia/Karachi')::date)::date),
@@ -84,6 +97,10 @@ update public.expenses e
         or (e."paymentDate" is null
             and (e."paidFromAccountId" is not null
                  or e."liabilityChargeId" is not null)));
+
+select set_config('app.allowance_reversal', '', true),
+       set_config('app.reconciliation_reversal', '', true),
+       set_config('app.credit_waiver_reversal', '', true);
 
 alter table public.bills alter column "expenseDate" set not null;
 create index if not exists bills_shop_expense_date_idx

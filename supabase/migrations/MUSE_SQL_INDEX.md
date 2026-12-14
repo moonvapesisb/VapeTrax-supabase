@@ -38,7 +38,7 @@ Naming rule:
 
 | 22 | `20261214160000_muse_intershop_adjustment_correction.sql` | Inter-shop payable adjustment = target 123035 minus live Hostelcity Payable; existing double-count adjustment reversed non-cash, COA 2020 not Customer Advances | Not run yet |
 
-| 23 | `20261214210000_muse_expense_accrual_period.sql` | Expense accrual/service period: recurring previous/same/next month or week, generated accrual bill at recognition (Dec salary due 10 Jan accrues 31 Dec), bill/expense service period + payment date separate from recognition, P&L/dashboard/BS payable/vendor ledger by accrual, forecast cash by due date | Not run yet |
+| 23 | `20261214210000_muse_expense_accrual_period.sql` | Expense accrual/service period: recurring previous/same/next month or week, generated accrual bill at recognition (Dec salary due 10 Jan accrues 31 Dec), bill/expense service period + payment date separate from recognition, P&L/dashboard/BS payable/vendor ledger by accrual, forecast cash by due date; backfill uses transaction-local guard flags for protected allowance/waiver/reconciliation expenses | Not run yet (first attempt rolled back on allowance guard, nothing applied) |
 
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
