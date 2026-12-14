@@ -50,6 +50,7 @@ export interface ProfitLossExpense {
   paidFromAccountName?: string | null;
   actorName?: string | null;
   allowanceUsageId?: string | null;
+  creditWaiverId?: string | null;
 }
 
 export interface ProfitLossBill {
@@ -113,6 +114,7 @@ export type ProfitLossLedgerSource =
   | 'Paid Expense'
   | 'Bill Incurred'
   | 'Employee Allowance'
+  | 'Credit Waiver'
   | 'Other Income'
   | 'Excluded';
 
@@ -165,6 +167,7 @@ export interface ProfitLossResult {
   operatingExpenses: number;
   otherIncome: number;
   employeeAllowance: number;
+  creditWaiver: number;
   netProfit: number;
   netMarginPercent: number;
   categories: ProfitLossCategory[];
@@ -567,12 +570,14 @@ export function computeProfitLoss(
 
     const isAllowance = row.category.toLowerCase() === 'employee allowance'
       || !!expense.allowanceUsageId;
+    const isCreditWaiver = row.category.toLowerCase() === 'credit waiver'
+      || !!expense.creditWaiverId;
     categoryDrafts.get(row.ledgerKey)!.push({
       ...base,
       id: `expense:${referenceId || index}`,
       accountKey: row.ledgerKey,
       accountLabel: row.category,
-      source: isAllowance ? 'Employee Allowance' : 'Paid Expense',
+      source: isCreditWaiver ? 'Credit Waiver' : isAllowance ? 'Employee Allowance' : 'Paid Expense',
       paymentOrStatus: account,
       amount: -amount,
       excluded: false,
@@ -762,6 +767,11 @@ export function computeProfitLoss(
   const employeeAllowance = round2(categories
     .filter(row => row.category.toLowerCase() === 'employee allowance')
     .reduce((sum, row) => sum + row.total, 0));
+  // Non-cash write-off expense (Muse SQL 18): in operating expenses,
+  // never a cash/account movement.
+  const creditWaiver = round2(categories
+    .filter(row => row.category.toLowerCase() === 'credit waiver')
+    .reduce((sum, row) => sum + row.total, 0));
 
   return {
     grossSales,
@@ -775,6 +785,7 @@ export function computeProfitLoss(
     operatingExpenses,
     otherIncome: otherIncomeLedger.total,
     employeeAllowance,
+    creditWaiver,
     netProfit,
     netMarginPercent: netRevenue !== 0 ? round2((netProfit / netRevenue) * 100) : 0,
     categories,

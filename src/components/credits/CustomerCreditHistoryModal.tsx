@@ -87,10 +87,11 @@ const CustomerCreditHistoryModal: React.FC<Props> = ({ customerId, customerName,
         <div className="p-6 overflow-y-auto flex-1 bg-slate-50/30">
           {isLoading ? <div className="flex justify-center py-12"><LoadingSpinner /></div> : (
             <div className="space-y-6">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
                 {[
                   { label: 'Total Credit Taken', value: formatCurrency(summary.totalTaken), cls: 'bg-amber-500' },
                   { label: 'Total Paid', value: formatCurrency(summary.totalPaid), cls: 'bg-emerald-500' },
+                  { label: 'Total Waived', value: formatCurrency(summary.totalWaived), cls: 'bg-violet-500' },
                   { label: 'Balance Owed', value: formatCurrency(summary.balance), cls: 'bg-cyan-500' },
                   { label: `${monthLabel} Used`, value: `${formatCurrency(summary.monthTaken)} · ${summary.monthMl}ml`, cls: 'bg-violet-600' },
                 ].map(c => (
@@ -117,6 +118,7 @@ const CustomerCreditHistoryModal: React.FC<Props> = ({ customerId, customerName,
                     </span>
                     <span className="text-xs font-semibold text-slate-500">
                       Credit taken {formatCurrency(day.creditTaken)} · Paid {formatCurrency(day.paid)}
+                      {day.waived > 0 && <> · Waived {formatCurrency(day.waived)}</>}
                       {day.mlUsed > 0 && <> · Used {day.mlUsed}ml</>} · Balance after day {formatCurrency(day.runningBalance)}
                     </span>
                   </div>
@@ -126,16 +128,17 @@ const CustomerCreditHistoryModal: React.FC<Props> = ({ customerId, customerName,
                         <div className="flex items-center justify-between gap-3">
                           <div className="flex items-center gap-2">
                             <span className={cn('inline-flex items-center gap-1 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider',
-                              e.kind === 'payment' ? 'bg-emerald-100 text-emerald-600' : 'bg-amber-100 text-amber-600')}>
+                              e.kind === 'payment' ? 'bg-emerald-100 text-emerald-600'
+                                : e.kind === 'waiver' ? 'bg-violet-100 text-violet-700' : 'bg-amber-100 text-amber-600')}>
                               {e.kind === 'payment' ? <ArrowDownRight size={10} /> : <ArrowUpRight size={10} />}
-                              {e.kind === 'payment' ? 'Paid' : e.kind === 'creditSale' ? 'Credit Sale' : 'Manual Credit'}
+                              {e.kind === 'payment' ? 'Paid' : e.kind === 'waiver' ? 'Waived' : e.kind === 'creditSale' ? 'Credit Sale' : 'Manual Credit'}
                             </span>
                             <span className="text-sm text-slate-600">{e.description}</span>
                             <span className="text-xs text-slate-400">{e.date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}{e.actorName ? ` · ${e.actorName}` : ''}</span>
                           </div>
                           <div className="flex items-center gap-2">
                             <span className="text-sm font-bold text-slate-900">{formatCurrency(e.amount)}</span>
-                            {isAdmin && e.kind !== 'creditSale' && (
+                            {isAdmin && e.kind !== 'creditSale' && e.kind !== 'waiver' && (
                               <button onClick={() => deleteEntry(e.id)} disabled={busyId === e.id}
                                 className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg disabled:opacity-40"
                                 title="Delete credit entry (admin)">
@@ -156,6 +159,8 @@ const CustomerCreditHistoryModal: React.FC<Props> = ({ customerId, customerName,
                             ))}
                             {e.mlUsed > 0 && <p className="text-[11px] font-bold text-violet-600">Used this receipt: {e.mlUsed}ml</p>}
                           </div>
+                        ) : e.kind === 'waiver' ? (
+                          <p className="mt-1 text-[11px] text-violet-600 font-semibold">Non-cash write-off — no cash/account effect. Edit/reverse/delete from Manage Credit &gt; Waive / Write-off.</p>
                         ) : e.kind !== 'payment' && (
                           <p className="mt-1 text-[11px] text-slate-400">No item detail on this entry (manual/legacy credit).</p>
                         )}
@@ -166,6 +171,7 @@ const CustomerCreditHistoryModal: React.FC<Props> = ({ customerId, customerName,
               ))}
               <p className="text-[11px] text-slate-400">
                 Item detail is taken from each credit receipt. Manual credit entries have no items.
+                Waived entries are non-cash write-offs and never count as paid.
                 To correct a credit sale, delete/edit it in Sales History; manual entries can be deleted by admin here.
               </p>
             </div>

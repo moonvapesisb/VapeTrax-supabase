@@ -1,11 +1,14 @@
 // Muse SQL 13: owner/admin-only finance accounts.
 // Askari/Askeri accounts backfill to adminOnly; cashiers cannot see or use
-// them anywhere; admin access and totals are unchanged.
+// them anywhere. Muse SQL 17 then tags the Askari pair as one bank
+// group (total in Hostelcity = shop B here): Barakahu (shop A) sees
+// only its own share, never the Hostelcity share or its total.
 import {
   replica, migrate, migrationFiles, rpc, asUser, read, reporter, MAIN_SHOP,
 } from '../lib.mjs';
 
 const FILE = migrationFiles().find(m => m.version === '20261212130000');
+const FILE17 = migrationFiles().find(m => m.version === '20261213210000');
 const A = MAIN_SHOP;
 const B = '55555555-5555-4555-8555-555555555555'; // linked shop admin
 const C = '66666666-6666-4666-8666-666666666666'; // cashier A
@@ -22,6 +25,10 @@ await migrate(db, {
         insert into public.profiles (id, username, role, "shopId") values
           ('${B}', 'ownerB', 'admin', '${B}'),
           ('${C}', 'cashierA', 'cashier', '${A}');
+        update public.settings set "shopName" = 'Moon Vapes Barakahu'
+         where "shopId" = '${A}';
+        insert into public.settings ("shopId", "shopName")
+          values ('${B}', 'Moon Vapes Hostel City');
         insert into public.shop_links ("shopA", "shopB") values
           (least('${A}'::uuid, '${B}'::uuid), greatest('${A}'::uuid, '${B}'::uuid));
         insert into public.finance_accounts
@@ -70,16 +77,38 @@ ok('system Shop Cash / Primary Online allStaff',
 ok('balances unchanged by backfill',
   (await balance('askari-a')) === 200 && (await balance('askari-b')) === 4150);
 
-// Rerun preserves an admin decision to make Askari all-staff.
-await call(A, 'update_finance_account_v3', {
-  p_id: 'askari-a', p_name: 'Askari Bank Barakahu', p_access_scope: 'allStaff',
-});
+// Muse SQL 17 bank group: both shares tagged, total shop is B
+// (Hostelcity), and the formerly sharedLinked Hostelcity share is
+// forced shopOnly so Barakahu cannot see it anywhere.
+const groupRow = async id => q1(
+  `select "bankGroupKey" as k, "bankGroupTotalShopId" as total_shop,
+          "shareScope" as share, "accountClass" as cls
+     from public.finance_accounts where id = $1`, [id]);
+ok('Askari pair tagged bank group with total in Hostelcity (SQL 17)',
+  (await groupRow('askari-a')).k === 'askari'
+  && (await groupRow('askari-a')).total_shop === B
+  && (await groupRow('askari-b')).k === 'askari'
+  && (await groupRow('askari-b')).total_shop === B
+  && (await groupRow('askari-b')).share === 'shopOnly'
+  && (await groupRow('askari-b')).cls === 'online');
+// A bank-group share cannot be made all-staff or re-shared (SQL 17
+// lock replaces the old SQL 13 admin-choice behaviour for Askari).
+await expectError('bank-group share cannot become allStaff',
+  () => call(A, 'update_finance_account_v3', {
+    p_id: 'askari-a', p_name: 'Askari Bank Barakahu', p_access_scope: 'allStaff',
+  }), /bank-group share/);
+await expectError('bank-group share cannot be re-shared',
+  () => call(B, 'update_finance_account_v3', {
+    p_id: 'askari-b', p_name: 'Askari Bank Hostelcity', p_share_scope: 'sharedLinked',
+  }), /bank-group share/);
+// Rerunning SQL 13 alone would downgrade the SQL 17 group definitions
+// (RERUN_UNSAFE on live); restore them and confirm tagging survives.
 await db.exec(read(FILE.path));
-ok('rerunning SQL 13 preserves admin-chosen allStaff', (await scope('askari-a')) === 'allStaff');
-await call(A, 'update_finance_account_v3', {
-  p_id: 'askari-a', p_name: 'Askari Bank Barakahu', p_access_scope: 'adminOnly',
-});
-ok('admin can set Askari back to adminOnly', (await scope('askari-a')) === 'adminOnly');
+await db.exec(read(FILE17.path));
+ok('rerunning SQL 13 + SQL 17 keeps Askari adminOnly and tagged',
+  (await scope('askari-a')) === 'adminOnly'
+  && (await groupRow('askari-a')).k === 'askari'
+  && (await groupRow('askari-b')).share === 'shopOnly');
 await expectError('system account cannot become adminOnly',
   () => call(A, 'update_finance_account_v3', {
     p_id: onlineA, p_name: 'Primary Online', p_access_scope: 'adminOnly',
@@ -92,8 +121,8 @@ ok('cashier RLS account list is Shop Cash only',
   cashierRows.length === 1 && cashierRows[0] === cashA);
 const adminRows = (await asUser(db, A,
   'select id from public.finance_accounts order by id')).rows.map(r => r.id);
-ok('admin RLS sees own Askari + shared Askari',
-  adminRows.includes('askari-a') && adminRows.includes('askari-b'));
+ok('Barakahu admin RLS sees own Askari share, not Hostelcity share',
+  adminRows.includes('askari-a') && !adminRows.includes('askari-b'));
 
 // Account Reconciliation list.
 const cashierList = await call(C, 'get_account_reconciliation_accounts', { p_shop_id: A });
@@ -106,9 +135,10 @@ ok('cashier recon list excludes own + shared Askari, keeps Primary/allStaff',
 ok('cashier recon list hides account numbers',
   cashierList.onlineAccounts.every(a => a.accountNumber == null));
 const adminList = await call(A, 'get_account_reconciliation_accounts', { p_shop_id: A });
-ok('admin recon list includes Askari with accessScope',
-  adminList.onlineAccounts.some(a => a.id === 'askari-a' && a.accessScope === 'adminOnly')
-  && adminList.onlineAccounts.some(a => a.id === 'askari-b' && a.accessScope === 'adminOnly'));
+ok('Barakahu admin recon list has own Askari share only, with group fields',
+  adminList.onlineAccounts.some(a => a.id === 'askari-a' && a.accessScope === 'adminOnly'
+    && a.bankGroupKey === 'askari' && a.bankGroupTotalShopId === B)
+  && !adminList.onlineAccounts.some(a => a.id === 'askari-b'));
 
 // Cashier exchange: adminOnly blocked (own + shared), allStaff succeeds.
 await expectError('cashier exchange to own Askari blocked',
@@ -160,14 +190,27 @@ const adminEx = (await asUser(db, A,
   'select id from public.customer_cash_exchanges order by id')).rows.map(r => r.id);
 ok('admin history sees Askari exchange', adminEx.includes('ex-admin-askari'));
 
-// Linked summary: admin totals include adminOnly; cashier blocked.
+// Linked summary: Barakahu (non-host) must not see the Hostelcity
+// share row or its amount in the branch total; Hostelcity (host) sees
+// the Barakahu share so it can derive the Askari total. Cashier blocked.
 const linked = await call(A, 'get_linked_shops_finance_summary', {});
 const branchB = (linked.branches || linked.shops || linked).find?.(s => s.shopId === B)
   || (Array.isArray(linked) ? linked.find(s => s.shopId === B) : null);
-ok('linked summary returns other shop with accessScope',
-  !!branchB && branchB.accounts.some(a => a.id === 'askari-b' && a.accessScope === 'adminOnly'));
-ok('linked cash+online total includes Askari (admin unchanged)',
-  Number(branchB.cashOnlineTotal) >= 4150 + 3450);
+ok('Barakahu linked summary excludes Hostelcity Askari share',
+  !!branchB && !branchB.accounts.some(a => a.id === 'askari-b'));
+const expectedBranchB = Number((await q1(
+  `select coalesce(sum(balance), 0)::float8 as t from public.finance_accounts
+    where "ownerShopId" = $1 and not "isArchived"
+      and "accountClass" in ('cash', 'online') and id <> 'askari-b'`, [B])).t);
+ok('Barakahu linked cash+online total excludes Hostelcity share (no leak by subtraction)',
+  Number(branchB.cashOnlineTotal) === expectedBranchB,
+  `${branchB.cashOnlineTotal} vs ${expectedBranchB}`);
+const linkedHost = await call(B, 'get_linked_shops_finance_summary', {});
+const branchA = linkedHost.find(s => s.shopId === A);
+ok('Hostelcity linked summary shows Barakahu share with group fields',
+  !!branchA && branchA.accounts.some(a => a.id === 'askari-a'
+    && a.accessScope === 'adminOnly' && a.bankGroupKey === 'askari'
+    && a.bankGroupTotalShopId === B));
 await expectError('cashier linked summary blocked',
   () => call(C, 'get_linked_shops_finance_summary', {}), /admin/i);
 

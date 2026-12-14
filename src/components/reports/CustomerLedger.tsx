@@ -97,6 +97,7 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
   const lines = month ? allLines.filter(l => l.dayKey.startsWith(month)) : allLines;
   const totalTaken = allLines.reduce((a, l) => a + l.debit, 0);
   const totalPaid = allLines.reduce((a, l) => a + l.credit, 0);
+  const totalWaived = allLines.reduce((a, l) => a + l.waived, 0);
   const balance = allLines.length ? allLines[allLines.length - 1].balance : 0;
 
   const profile = customerId ? profileByCustomer.get(customerId) : undefined;
@@ -184,10 +185,10 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
       ? l.items.map(i => ({
           Date: l.dayKey, Entry: l.label, Item: i.name, Qty: i.qtyLabel,
           Price: i.unitPrice, 'Line Total': i.lineTotal,
-          Debit: l.debit, Credit: l.credit, Balance: l.balance,
+          Debit: l.debit, Credit: l.credit, Waived: l.waived, Balance: l.balance,
         }))
       : [{ Date: l.dayKey, Entry: l.label, Item: '', Qty: '', Price: '',
-           'Line Total': '', Debit: l.debit, Credit: l.credit, Balance: l.balance }]);
+           'Line Total': '', Debit: l.debit, Credit: l.credit, Waived: l.waived, Balance: l.balance }]);
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Customer Ledger');
@@ -223,7 +224,7 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
                 {s.isEmployee && <span className="ml-2 px-2 py-0.5 bg-violet-100 text-violet-700 rounded-full text-[10px] font-bold uppercase">Employee</span>}
               </span>
               <span className="text-slate-500">
-                taken {formatCurrency(s.totalTaken)} · paid {formatCurrency(s.totalPaid)} ·{' '}
+                taken {formatCurrency(s.totalTaken)} · paid {formatCurrency(s.totalPaid)} · waived {formatCurrency(s.totalWaived)} ·{' '}
                 <b className={s.balance > 0 ? 'text-red-600' : 'text-emerald-600'}>balance {formatCurrency(s.balance)}</b>
                 {s.lastActivity && <> · last {s.lastActivity.toLocaleDateString('en-GB')}</>}
               </span>
@@ -250,15 +251,17 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
             </button>
           </div>
         </div>
-        <div className="grid grid-cols-3 gap-4 px-8 py-4 bg-slate-50/50 text-sm">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 px-8 py-4 bg-slate-50/50 text-sm">
           <div>Total taken <b className="block text-slate-900">{formatCurrency(totalTaken)}</b></div>
           <div>Total paid <b className="block text-emerald-600">{formatCurrency(totalPaid)}</b></div>
+          <div>Total waived <b className="block text-violet-600">{formatCurrency(totalWaived)}</b>
+            <span className="text-[11px] text-slate-400">non-cash write-off</span></div>
           <div>Balance owed <b className="block text-red-600">{formatCurrency(balance)}</b></div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left">
             <thead><tr className="bg-slate-50/50 border-b border-slate-100">
-              {['Date', 'Entry / Items got', 'Debit (got)', 'Credit (paid)', 'Balance', ''].map(h =>
+              {['Date', 'Entry / Items got', 'Debit (got)', 'Credit (paid)', 'Waived', 'Balance', ''].map(h =>
                 <th key={h} className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest">{h}</th>)}
             </tr></thead>
             <tbody className="divide-y divide-slate-100">
@@ -269,7 +272,11 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
                   </td>
                   <td className="px-6 py-4">
                     <div className="text-sm font-semibold text-slate-700">{l.label}
-                      {l.kind === 'sale' && l.debit <= 1 && l.credit < l.debit && (
+                      {l.kind === 'waiver' && (
+                      <span className="ml-2 px-2 py-0.5 bg-violet-100 text-violet-700 rounded-full text-[10px] font-bold">
+                        Waived — non-cash, no account effect
+                      </span>)}
+                    {l.kind === 'sale' && l.debit <= 1 && l.credit < l.debit && (
                         <span className="ml-2 px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full text-[10px] font-bold">
                           Old Rs 1 allowance sale — delete in Sales History, re-enter by employee code
                         </span>)}
@@ -284,11 +291,12 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
                   </td>
                   <td className="px-6 py-4 text-sm text-slate-900">{l.debit ? formatCurrency(l.debit) : '—'}</td>
                   <td className="px-6 py-4 text-sm text-emerald-600">{l.credit ? formatCurrency(l.credit) : '—'}</td>
+                  <td className="px-6 py-4 text-sm text-violet-600">{l.waived ? formatCurrency(l.waived) : '—'}</td>
                   <td className={cn('px-6 py-4 text-sm font-bold', l.balance > 0 ? 'text-red-600' : 'text-slate-500')}>
                     {formatCurrency(l.balance)}
                   </td>
                   <td className="px-6 py-4">
-                    {isAdmin && l.manualCreditId && (
+                    {isAdmin && l.manualCreditId && l.kind !== 'waiver' && (
                       <button disabled={busy} title="Delete manual credit entry (admin)"
                         onClick={() => window.confirm('Delete this manual credit entry? Balance and account will be reversed.')
                           && run(() => deleteManualCreditEntry(shopId!, l.manualCreditId!), 'Credit entry deleted')}
@@ -309,6 +317,7 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
         )}
         <p className="px-8 py-3 text-[11px] text-slate-400">
           Cash/online sales show debit = credit (paid on the spot); only the credit part stays in the balance.
+          Waived is a non-cash write-off (admin, Manage Credit &gt; Waive / Write-off): balance falls, no cash/account changes.
           Correct a receipt in Sales History (edit/delete); manual entries can be deleted by admin here.
         </p>
       </div>

@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 17: Askari bank group (total in Hostelcity only)
--- Status: Not run yet.
+-- Status: Applied live 14 Dec 2026.
 -- =====================================================================
 -- Askari bank-group model (user-confirmed, 13 Dec 2026). There is ONE
 -- Askari bank account, split into two shop shares that stay separate

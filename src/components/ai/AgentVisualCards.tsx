@@ -314,6 +314,7 @@ export const AgentVisualCards: React.FC<AgentVisualCardsProps> = ({ cards, onQui
                   </div>
                   {card.transactions.map((tx) => {
                     const isTaken = tx.transactionType === 'taken';
+                    const isWaiver = tx.transactionType === 'waiver';
                     return (
                       <div
                         key={tx.id}
@@ -327,7 +328,7 @@ export const AgentVisualCards: React.FC<AgentVisualCardsProps> = ({ cards, onQui
                           )}
                           <div className="min-w-0">
                             <div className="text-gray-800 font-medium truncate">
-                              {tx.description || (isTaken ? 'Payment Received' : 'Credit Given')}
+                              {tx.description || (isWaiver ? 'Credit Waived (non-cash)' : isTaken ? 'Payment Received' : 'Credit Given')}
                             </div>
                             <div className="text-[10px] text-gray-400">{tx.date}</div>
                           </div>
@@ -337,7 +338,7 @@ export const AgentVisualCards: React.FC<AgentVisualCardsProps> = ({ cards, onQui
                             isTaken ? 'text-emerald-700' : 'text-red-600'
                           }`}
                         >
-                          {isTaken ? '-' : '+'}
+                          {isTaken || isWaiver ? '-' : '+'}
                           {fmtRs(tx.amount)}
                         </span>
                       </div>

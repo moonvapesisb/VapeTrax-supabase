@@ -26,6 +26,7 @@ import Transfers from './pages/Transfers';
 // import GlobalAgentWidget from './components/ai/GlobalAgentWidget';
 import ManageCash from './pages/ManageCash';
 import Finance from './pages/Finance';
+import ChartOfAccounts from './pages/ChartOfAccounts';
 import EmployeeAllowance from './pages/EmployeeAllowance';
 import Utilities from './pages/Utilities';
 import { AccountReconciliation } from './pages/AccountReconciliation';
@@ -138,6 +139,11 @@ function App() {
               </ProtectedRoute>
             } />
 
+            <Route path="/chart-of-accounts" element={
+              <ProtectedRoute requiredRole="admin">
+                <Layout><ChartOfAccounts /></Layout>
+              </ProtectedRoute>
+            } />
             <Route path="/employee-allowance" element={
               <ProtectedRoute>
                 <Layout><EmployeeAllowance /></Layout>

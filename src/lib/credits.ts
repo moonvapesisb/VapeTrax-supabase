@@ -1,4 +1,4 @@
-export type CreditTransactionType = 'given' | 'taken';
+export type CreditTransactionType = 'given' | 'taken' | 'waiver';
 
 export function getCreditBalanceDelta(transactionType: CreditTransactionType, amount: number): number {
   const normalizedAmount = Math.abs(Number(amount) || 0);
@@ -12,11 +12,16 @@ export function getCreditTotals(rows: Array<{ transactionType: CreditTransaction
   const totalTaken = rows
     .filter((row) => row.transactionType === 'taken')
     .reduce((acc, row) => acc + (Number(row.amount) || 0), 0);
+  // Waiver/write-off (Muse SQL 18): reduces balance, never cash received.
+  const totalWaived = rows
+    .filter((row) => row.transactionType === 'waiver')
+    .reduce((acc, row) => acc + (Number(row.amount) || 0), 0);
 
   return {
     totalGiven,
     totalTaken,
-    netBalance: totalGiven - totalTaken
+    totalWaived,
+    netBalance: totalGiven - totalTaken - totalWaived
   };
 }
 

@@ -126,8 +126,40 @@ const Finance: React.FC = () => {
               : 'online');
           return cls === 'cash' || cls === 'online';
         });
-        setAccountLines(accounts.map((a: any) => ({ name: a.name, balance: Number(a.balance) || 0 })));
-        setOpening(accounts.reduce((sum: number, a: any) => sum + (Number(a.balance) || 0), 0));
+        let lines = accounts.map((a: any) => ({ name: a.name, balance: Number(a.balance) || 0 }));
+        let openingTotal = accounts.reduce((sum: number, a: any) => sum + (Number(a.balance) || 0), 0);
+        // Bank-group total host: opening cash+online includes the full
+        // Askari total, so add the other shop share from the linked
+        // summary and show the derivation on the Askari line. Non-host
+        // and cashier views count only the own share (already included).
+        const ownGroup = accounts.find((a: any) => a.bankGroupKey &&
+          String(a.bankGroupTotalShopId || '') === shopId);
+        if (isAdmin && ownGroup) {
+          try {
+            const { data: summaries } = await (supabase as any)
+              .rpc('get_linked_shops_finance_summary');
+            for (const branch of Array.isArray(summaries) ? summaries : []) {
+              if (!branch?.shopId || branch.shopId === shopId) continue;
+              const other = (branch.accounts ?? []).find((a: any) =>
+                a.bankGroupKey &&
+                String(a.bankGroupKey) === String(ownGroup.bankGroupKey) &&
+                String(a.bankGroupTotalShopId || '') === shopId);
+              if (!other) continue;
+              const ownShare = Math.round(Number(ownGroup.balance) || 0);
+              const otherShare = Math.round(Number(other.balance) || 0);
+              openingTotal += otherShare;
+              lines = lines.map((l) => l.name === ownGroup.name
+                ? {
+                    name: `${ownGroup.name} — Askari total = this shop share ${formatCurrency(ownShare)} + ${branch.shopName || 'Other shop'} share ${formatCurrency(otherShare)}`,
+                    balance: ownShare + otherShare,
+                  }
+                : l);
+              break;
+            }
+          } catch { /* summary unavailable: forecast on own share only */ }
+        }
+        setAccountLines(lines);
+        setOpening(openingTotal);
 
         // Open bills by due date; overdue / no due date counts on day 1.
         const end = addDaysKey(start, 30);

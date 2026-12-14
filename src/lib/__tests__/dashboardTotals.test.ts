@@ -147,3 +147,42 @@ test('sale details group receipts/items behind trend buckets and reconcile', () 
   assert.equal(rows[0].total, -200);
   assert.equal(details.get('h11')?.[0].isCredit, true);
 });
+
+
+test('bank-group host dashboard online includes other share; non-host and cashier do not', () => {
+  const hostAccounts = [
+    { id: 'hc-cash', ownerShopId: 'hostelcity', type: 'shopCash', accountClass: 'cash', balance: 27660 },
+    { id: 'hc-online', ownerShopId: 'hostelcity', type: 'primaryOnline', accountClass: 'online', balance: 2750 },
+    { id: 'hc-askari', ownerShopId: 'hostelcity', type: 'secondaryBank', name: 'Askari Bank Hostelcity', accountClass: 'online', shareScope: 'shopOnly', accessScope: 'adminOnly', bankGroupKey: 'askari', bankGroupTotalShopId: 'hostelcity', balance: 4150 },
+  ];
+  const summaries = [{ shopId: 'barakahu', shopName: 'Moon Vapes Barakahu', accounts: [
+    { id: 'bk-cash', type: 'shopCash', accountClass: 'cash', balance: 25450 },
+    { id: 'bk-askari', type: 'secondaryBank', accountClass: 'online', bankGroupKey: 'askari', bankGroupTotalShopId: 'hostelcity', balance: 200 },
+  ]}];
+  const host = computeDashboardFinanceTotals(hostAccounts, summaries, 'hostelcity', true);
+  assert.equal(host.cash, 27660);
+  assert.equal(host.online, 2750 + 4350);
+  assert.equal(host.cashOnline, 34760);
+  assert.deepEqual(host.bankGroup, {
+    groupKey: 'askari', ownShare: 4150, otherShare: 200, total: 4350,
+    otherShopName: 'Moon Vapes Barakahu', isTotalHost: true,
+  });
+
+  const barakahuAccounts = [
+    { id: 'bk-cash', ownerShopId: 'barakahu', type: 'shopCash', accountClass: 'cash', balance: 25450 },
+    { id: 'bk-online', ownerShopId: 'barakahu', type: 'primaryOnline', accountClass: 'online', balance: 100 },
+    { id: 'bk-askari', ownerShopId: 'barakahu', type: 'secondaryBank', name: 'Askari Bank Barakahu', accountClass: 'online', shareScope: 'shopOnly', accessScope: 'adminOnly', bankGroupKey: 'askari', bankGroupTotalShopId: 'hostelcity', balance: 200 },
+    // Stale host-share row left in cache must never count in Barakahu.
+    { id: 'hc-askari', ownerShopId: 'hostelcity', type: 'secondaryBank', name: 'Askari Bank Hostelcity', accountClass: 'online', shareScope: 'shopOnly', accessScope: 'adminOnly', bankGroupKey: 'askari', bankGroupTotalShopId: 'hostelcity', balance: 4150 },
+  ];
+  const staleSummary = [{ shopId: 'hostelcity', shopName: 'Moon Vapes Hostel City', accounts: [
+    { id: 'hc-askari', type: 'secondaryBank', accountClass: 'online', bankGroupKey: 'askari', bankGroupTotalShopId: 'hostelcity', balance: 4150 },
+  ]}];
+  const nonHost = computeDashboardFinanceTotals(barakahuAccounts, staleSummary, 'barakahu', true);
+  assert.equal(nonHost.online, 300);
+  assert.equal(nonHost.cashOnline, 25750);
+  assert.equal(nonHost.bankGroup, null);
+
+  const cashier = computeDashboardFinanceTotals(hostAccounts, summaries, 'hostelcity', false);
+  assert.deepEqual([cashier.cash, cashier.online, cashier.cashOnline, cashier.bankGroup], [27660, 0, 27660, null]);
+});

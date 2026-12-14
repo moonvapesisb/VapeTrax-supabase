@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   Package,
@@ -28,12 +28,18 @@ import {
   ArrowLeftRight,
   KeyRound,
   Zap,
-  ClipboardCheck
+  ClipboardCheck,
+  ListTree,
+  ChevronDown,
+  Receipt,
+  Store,
+  Wallet
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useConnectivity } from '../../hooks/useConnectivity';
 import { supabase } from '../../lib/supabase';
 import { cn } from '../../lib/utils';
+import { activeSidebarSection, isSidebarPathActive, visibleSidebarSections } from '../../lib/sidebarNav';
 
 const Sidebar: React.FC = () => {
   const { currentUser, userRole, shopId, logout } = useAuth();
@@ -116,28 +122,41 @@ const Sidebar: React.FC = () => {
 
   const connConfig = connectivityConfig[connectivityStatus];
 
-  const topNavItems = [
-    { name: 'New Sale', path: '/', icon: ShoppingCart, roles: ['admin', 'cashier'] },
-    { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard, roles: ['admin'] },
-    { name: 'Manage Cash', path: '/cash', icon: Landmark, roles: ['admin'] },
-    { name: 'Products', path: '/stock', icon: Package, roles: ['admin', 'cashier'] },
-    { name: 'Bills & Expense', path: '/expenses', icon: DollarSign, roles: ['admin', 'cashier'] },
-    { name: 'Credit / Customers', path: '/customers', icon: Users, roles: ['admin', 'cashier'] },
-    { name: 'Employee Allowance', path: '/employee-allowance', icon: KeyRound, roles: ['admin', 'cashier'] },
-    { name: 'Utilities', path: '/utilities', icon: Zap, roles: ['admin', 'cashier'] },
-    { name: 'Account Reconciliation', path: '/account-reconciliation', icon: ClipboardCheck, roles: ['admin', 'cashier'] },
-    { name: 'Inventory Logs', path: '/inventory-logs', icon: ClipboardList, roles: ['admin', 'cashier'] },
-  ];
-
-  const bottomNavItems = [
-    { name: 'Sales History', path: '/sales', icon: History, roles: ['admin', 'cashier'] },
-    { name: 'Detailed Reports', path: '/reports/detailed', icon: FileText, roles: ['admin'] },
-    { name: 'Finance', path: '/finance', icon: BarChart3, roles: ['admin'] },
-    { name: 'Shop Transfers', path: '/transfers', icon: ArrowLeftRight, roles: ['admin'] },
-  ];
-
-  const filteredTopNav = topNavItems.filter(item => item.roles.includes(userRole || ''));
-  const filteredBottomNav = bottomNavItems.filter(item => item.roles.includes(userRole || ''));
+  const location = useLocation();
+  const sectionIcons: Record<string, React.ElementType> = {
+    Dashboard: LayoutDashboard,
+    Sale: ShoppingCart,
+    'Bill and Expense': Receipt,
+    'Bank and Cash': Landmark,
+    'Shop Management': Store,
+    Finance: BarChart3,
+    'Chart of Account': ListTree,
+    'Detailed Reports': FileText,
+    Setting: Settings,
+  };
+  const childIcons: Record<string, React.ElementType> = {
+    'New Sale': ShoppingCart,
+    'Sale History': History,
+    'Credit / Customer': Users,
+    Bills: Receipt,
+    Expense: DollarSign,
+    Inventory: Package,
+    'Shop Transfers': ArrowLeftRight,
+    'Inventory Logs': ClipboardList,
+    Vendors: Factory,
+    'Manage Cash': Wallet,
+    'Account Reconciliation': ClipboardCheck,
+    'Employee Allowance': KeyRound,
+    Utilities: Zap,
+  };
+  const visibleSections = visibleSidebarSections(userRole);
+  const activeSection = activeSidebarSection(location.pathname, location.search);
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({ Sale: true });
+  useEffect(() => {
+    if (activeSection) {
+      setOpenSections((prev) => (prev[activeSection] ? prev : { ...prev, [activeSection]: true }));
+    }
+  }, [activeSection]);
 
   const handleLogout = async () => {
     await logout();
@@ -215,75 +234,80 @@ const Sidebar: React.FC = () => {
 
         {/* Navigation */}
         <div className="flex-1 overflow-y-auto px-4 py-2 space-y-1 scrollbar-none">
-          {filteredTopNav.map((item) => (
-            <NavLink
-              key={item.path}
-              to={item.path}
-              end={item.path === '/'}
-              className={({ isActive }) => cn(
-                "flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all group",
-                isActive
-                  ? "bg-violet-600 text-white shadow-lg shadow-violet-600/20"
-                  : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-              )}
-              onClick={() => setMobileOpen(false)}
-            >
-              <item.icon size={20} className={cn(
-                "min-w-[20px]",
-                collapsed ? "mx-auto" : ""
-              )} />
-              {!collapsed && <span className="text-sm font-bold uppercase tracking-wider">{item.name}</span>}
-            </NavLink>
-          ))}
+          {visibleSections.map((section) => {
+            const SectionIcon = sectionIcons[section.name] || LayoutDashboard;
+            if (!section.children) {
+              const active = !!section.path && isSidebarPathActive(section.path, location.pathname, location.search);
+              return (
+                <NavLink
+                  key={section.name}
+                  to={section.path || '/'}
+                  title={collapsed ? section.name : undefined}
+                  aria-label={section.name}
+                  className={cn(
+                    "flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all group",
+                    active
+                      ? "bg-violet-600 text-white shadow-lg shadow-violet-600/20"
+                      : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                  )}
+                  onClick={() => setMobileOpen(false)}
+                >
+                  <SectionIcon size={20} className={cn("min-w-[20px]", collapsed ? "mx-auto" : "")} />
+                  {!collapsed && <span className="text-sm font-bold uppercase tracking-wider">{section.name}</span>}
+                </NavLink>
+              );
+            }
+            const open = collapsed || !!openSections[section.name];
+            const sectionActive = activeSection === section.name;
+            return (
+              <div key={section.name} className="space-y-1">
+                {!collapsed ? (
+                  <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => setOpenSections((prev) => ({ ...prev, [section.name]: !prev[section.name] }))}
+                    className={cn(
+                      "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all text-left",
+                      sectionActive ? "bg-violet-50 text-violet-700" : "text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                    )}
+                  >
+                    <SectionIcon size={20} className="min-w-[20px]" />
+                    <span className="flex-1 text-sm font-black uppercase tracking-wider">{section.name}</span>
+                    <ChevronDown size={16} className={cn("transition-transform", open ? "rotate-180" : "")} />
+                  </button>
+                ) : (
+                  <div className="h-px bg-slate-100 mx-2 my-3" aria-hidden="true" />
+                )}
+                {open && section.children.map((item) => {
+                  const ItemIcon = childIcons[item.name] || Package;
+                  const active = isSidebarPathActive(item.path, location.pathname, location.search);
+                  return (
+                    <NavLink
+                      key={item.path}
+                      to={item.path}
+                      title={collapsed ? `${section.name} — ${item.name}` : undefined}
+                      aria-label={`${section.name} — ${item.name}`}
+                      className={cn(
+                        "flex items-center gap-3 py-2.5 rounded-xl transition-all group",
+                        collapsed ? "px-3" : item.nested ? "pl-14 pr-3" : "pl-11 pr-3",
+                        active
+                          ? "bg-violet-600 text-white shadow-lg shadow-violet-600/20"
+                          : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                      )}
+                      onClick={() => setMobileOpen(false)}
+                    >
+                      <ItemIcon size={item.nested ? 17 : 19} className={cn("min-w-[20px]", collapsed ? "mx-auto" : "")} />
+                      {!collapsed && <span className={cn("font-bold uppercase tracking-wider", item.nested ? "text-xs" : "text-sm")}>{item.name}</span>}
+                    </NavLink>
+                  );
+                })}
+              </div>
+            );
+          })}
 
           <div className="pt-4 pb-2">
             <div className="h-px bg-slate-100 mx-2"></div>
           </div>
-
-          {filteredBottomNav.map((item) => (
-            <NavLink
-              key={item.path}
-              to={item.path}
-              end={item.path === '/'}
-              className={({ isActive }) => cn(
-                "flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all group",
-                isActive
-                  ? "bg-violet-600 text-white shadow-lg shadow-violet-600/20"
-                  : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-              )}
-              onClick={() => setMobileOpen(false)}
-            >
-              <item.icon size={20} className={cn(
-                "min-w-[20px]",
-                collapsed ? "mx-auto" : ""
-              )} />
-              {!collapsed && <span className="text-sm font-bold uppercase tracking-wider">{item.name}</span>}
-            </NavLink>
-          ))}
-
-          <div className="pt-4 pb-2">
-            <div className="h-px bg-slate-100 mx-2"></div>
-          </div>
-
-          {/* Settings */}
-          {(userRole === 'admin') && (
-            <NavLink
-              to="/settings"
-              className={({ isActive }) => cn(
-                "flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all group",
-                isActive
-                  ? "bg-violet-600 text-white shadow-lg shadow-violet-600/20"
-                  : "text-slate-500 hover:bg-slate-50 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-white"
-              )}
-              onClick={() => setMobileOpen(false)}
-            >
-              <Settings size={20} className={cn(
-                "min-w-[20px]",
-                collapsed ? "mx-auto" : ""
-              )} />
-              {!collapsed && <span className="text-sm font-bold uppercase tracking-wider">Settings</span>}
-            </NavLink>
-          )}
 
           <button
             onClick={() => setIsDarkMode(!isDarkMode)}

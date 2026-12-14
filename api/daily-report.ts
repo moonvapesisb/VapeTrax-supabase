@@ -252,6 +252,41 @@ export default async function handler(req: any, res: any) {
     const { stockAlerts, stockAlertCounts } =
       buildStockAlerts(products, usageSales, reportEndMs);
 
+    // Bank-group (Askari) total: when this shop is the total host, its
+    // Askari entry reports the full bank total with the share derivation,
+    // and cashTotal includes that total. The other shop's report keeps
+    // only its own share. Pre-SQL17 rows have no bankGroup fields, so
+    // this is a no-op until the columns exist.
+    let bankGroupOther: { ownId: string; ownShare: number; otherShare: number; otherShopName: string } | null = null;
+    const ownGroup = (accounts || []).find((a: any) => a.bankGroupKey &&
+      String(a.bankGroupTotalShopId || '') === shopId);
+    if (ownGroup) {
+      try {
+        const { data: otherRows, error: otherError } = await supabase
+          .from('finance_accounts')
+          .select('*')
+          .eq('bankGroupKey', ownGroup.bankGroupKey)
+          .eq('bankGroupTotalShopId', shopId)
+          .neq('ownerShopId', shopId)
+          .eq('isArchived', false)
+          .limit(5);
+        if (!otherError && otherRows && otherRows.length) {
+          const other: any = otherRows[0];
+          let otherShopName = 'Other shop';
+          const { data: otherSettings } = await supabase
+            .from('settings').select('shopName')
+            .eq('shopId', other.ownerShopId).maybeSingle();
+          if (otherSettings?.shopName) otherShopName = otherSettings.shopName;
+          bankGroupOther = {
+            ownId: ownGroup.id,
+            ownShare: num(ownGroup.balance),
+            otherShare: num(other.balance),
+            otherShopName,
+          };
+        }
+      } catch { /* bank-group columns not present yet */ }
+    }
+
     const cashAccounts = (accounts || [])
       .filter((a: any) => {
         const cls = a.accountClass ||
@@ -262,12 +297,21 @@ export default async function handler(req: any, res: any) {
             : 'online');
         return cls === 'cash' || cls === 'online';
       })
-      .map((a: any) => ({
-        name: a.name,
-        type: a.type,
-        accountClass: a.accountClass || (a.type === 'shopCash' ? 'cash' : 'online'),
-        balance: num(a.balance),
-      }));
+      .map((a: any) => {
+        const entry: any = {
+          name: a.name,
+          type: a.type,
+          accountClass: a.accountClass || (a.type === 'shopCash' ? 'cash' : 'online'),
+          balance: num(a.balance),
+        };
+        if (bankGroupOther && a.id === bankGroupOther.ownId) {
+          entry.balance = bankGroupOther.ownShare + bankGroupOther.otherShare;
+          entry.ownShare = bankGroupOther.ownShare;
+          entry.otherShare = bankGroupOther.otherShare;
+          entry.otherShopName = bankGroupOther.otherShopName;
+        }
+        return entry;
+      });
     const cashTotal = cashAccounts.reduce((sum: number, a: any) => sum + a.balance, 0);
 
     // Account Reconciliation (Muse SQL 11): latest day-end cash
@@ -276,6 +320,7 @@ export default async function handler(req: any, res: any) {
     let cashReconciliation: any = null;
     let customerCashExchange: any = null;
     let fundsAdded: any = null;
+    let creditWaivers: any = null;
     try {
       let { data: reconRows, error: reconError } = await supabase
         .from('cash_reconciliations')
@@ -337,6 +382,23 @@ export default async function handler(req: any, res: any) {
         .select('amount,sourceType,sourceName,accountName,reference,note,occurredAt')
         .eq('shopId', shopId).eq('status', 'posted')
         .gte('occurredAt', startIso).lte('occurredAt', endIso);
+      // Credit waivers (Muse SQL 18): non-cash write-offs. The Credit
+      // Waiver expense row is already in expenses above; this section
+      // only identifies it. Cash equivalents/reconciliation untouched.
+      const { data: waiverRows, error: waiverError } = await supabase
+        .from('credit_waivers')
+        .select('amount,customerName,reason,occurredAt')
+        .eq('shopId', shopId).eq('status', 'posted')
+        .gte('occurredAt', startIso).lte('occurredAt', endIso);
+      if (!waiverError && waiverRows) {
+        creditWaivers = {
+          count: waiverRows.length,
+          total: round2(waiverRows.reduce((sum: number, w: any) => sum + num(w.amount), 0)),
+          items: waiverRows.map((w: any) => ({
+            amount: num(w.amount), customerName: w.customerName, reason: w.reason,
+          })),
+        };
+      }
       if (!fundError && fundRows) {
         fundsAdded = {
           count: fundRows.length,
@@ -376,6 +438,7 @@ export default async function handler(req: any, res: any) {
       cashReconciliation,
       customerCashExchange,
       fundsAdded,
+      creditWaivers,
     });
   } catch {
     return res.status(500).json({ error: 'Report query failed' });

@@ -80,7 +80,7 @@ export function creditAmountOfSale(sale: any): number {
 export interface CreditEntry {
   id: string;
   date: Date;
-  kind: 'creditSale' | 'manualGiven' | 'payment';
+  kind: 'creditSale' | 'manualGiven' | 'payment' | 'waiver';
   amount: number; // credit taken (+) for given, paid amount for payment
   description: string;
   receiptId: string | null;
@@ -96,6 +96,7 @@ export interface CreditDay {
   entries: CreditEntry[];
   creditTaken: number;
   paid: number;
+  waived: number;
   mlUsed: number;
   runningBalance: number; // after this day, chronological
 }
@@ -130,12 +131,15 @@ export function buildCreditEntries(manualCredits: any[], sales: any[], customerN
   }
   for (const c of manualCredits || []) {
     const taken = c.transactionType === 'taken';
+    const waiver = c.transactionType === 'waiver';
     entries.push({
       id: `credit:${c.id}`,
       date: c._date instanceof Date ? c._date : new Date(c.createdAt || 0),
-      kind: taken ? 'payment' : 'manualGiven',
+      kind: waiver ? 'waiver' : taken ? 'payment' : 'manualGiven',
       amount: Math.abs(num(c.amount)),
-      description: c.description || (taken ? 'Credit payment received' : 'Manual credit given (no item detail)'),
+      description: c.description || (waiver
+        ? 'Credit waived / written off (non-cash, no account effect)'
+        : taken ? 'Credit payment received' : 'Manual credit given (no item detail)'),
       receiptId: null,
       items: [],
       mlUsed: 0,
@@ -154,11 +158,12 @@ export function groupCreditByDay(entries: CreditEntry[]): CreditDay[] {
     const key = dayKeyOf(e.date);
     let day = byDay.get(key);
     if (!day) {
-      day = { dayKey: key, date: e.date, entries: [], creditTaken: 0, paid: 0, mlUsed: 0, runningBalance: 0 };
+      day = { dayKey: key, date: e.date, entries: [], creditTaken: 0, paid: 0, waived: 0, mlUsed: 0, runningBalance: 0 };
       byDay.set(key, day);
     }
     day.entries.push(e);
     if (e.kind === 'payment') { day.paid = round2(day.paid + e.amount); balance = round2(balance - e.amount); }
+    else if (e.kind === 'waiver') { day.waived = round2(day.waived + e.amount); balance = round2(balance - e.amount); }
     else { day.creditTaken = round2(day.creditTaken + e.amount); balance = round2(balance + e.amount); }
     day.mlUsed = round2(day.mlUsed + e.mlUsed);
     day.runningBalance = balance;
@@ -167,13 +172,13 @@ export function groupCreditByDay(entries: CreditEntry[]): CreditDay[] {
 }
 
 export interface CreditSummary {
-  totalTaken: number; totalPaid: number; balance: number;
-  monthTaken: number; monthPaid: number; monthMl: number; totalMl: number;
+  totalTaken: number; totalPaid: number; totalWaived: number; balance: number;
+  monthTaken: number; monthPaid: number; monthWaived: number; monthMl: number; totalMl: number;
 }
 
 /** monthKey = yyyy-MM (local). Balance is all-time given minus paid. */
 export function summarizeCredit(entries: CreditEntry[], monthKey: string): CreditSummary {
-  const s: CreditSummary = { totalTaken: 0, totalPaid: 0, balance: 0, monthTaken: 0, monthPaid: 0, monthMl: 0, totalMl: 0 };
+  const s: CreditSummary = { totalTaken: 0, totalPaid: 0, totalWaived: 0, balance: 0, monthTaken: 0, monthPaid: 0, monthWaived: 0, monthMl: 0, totalMl: 0 };
   for (const e of entries) {
     const inMonth = dayKeyOf(e.date).startsWith(monthKey);
     s.totalMl = round2(s.totalMl + e.mlUsed);
@@ -181,12 +186,15 @@ export function summarizeCredit(entries: CreditEntry[], monthKey: string): Credi
     if (e.kind === 'payment') {
       s.totalPaid = round2(s.totalPaid + e.amount);
       if (inMonth) s.monthPaid = round2(s.monthPaid + e.amount);
+    } else if (e.kind === 'waiver') {
+      s.totalWaived = round2(s.totalWaived + e.amount);
+      if (inMonth) s.monthWaived = round2(s.monthWaived + e.amount);
     } else {
       s.totalTaken = round2(s.totalTaken + e.amount);
       if (inMonth) s.monthTaken = round2(s.monthTaken + e.amount);
     }
   }
-  s.balance = round2(s.totalTaken - s.totalPaid);
+  s.balance = round2(s.totalTaken - s.totalPaid - s.totalWaived);
   return s;
 }
 

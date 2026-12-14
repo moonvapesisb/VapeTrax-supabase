@@ -40,6 +40,8 @@ import {
   FINANCE_SHARE_SCOPE_LABELS,
   FINANCE_TX_TYPE_LABELS,
   isAdminOnlyFinanceAccount,
+  isBankGroupAccount,
+  isBankGroupTotalHost,
   isCashOnlineAccount,
   isOverdrawn,
   redactAdminOnlyAccountText,
@@ -69,6 +71,12 @@ import {
   type FundAddition, type FundSourceType,
 } from '../lib/fundAdditions';
 import { syncFinanceFromCloud } from '../lib/sync';
+import {
+  computePayables, deleteLiabilityPayment, fetchPayablesData, payPayable,
+  reverseLiabilityPayment, updateLiabilityPayment,
+  type LiabilityPayment, type PayableItem,
+} from '../lib/payables';
+import { PayablesPanel } from '../components/payables/PayablesPanel';
 import { newFinanceId } from '../lib/financeAccounts';
 
 const TX_PAGE_SIZE = 25;
@@ -81,6 +89,7 @@ type ModalState =
   | { kind: 'transfer'; fromAccountId?: string; toAccountId?: string }
   | { kind: 'payout'; accountId?: string }
   | { kind: 'addFunds'; accountId?: string; editing?: FundAddition }
+  | { kind: 'payLiability'; item?: PayableItem; editing?: LiabilityPayment }
   | { kind: 'reverseTx'; tx: FinanceTransactionRow };
 
 const ManageCash: React.FC = () => {
@@ -102,6 +111,17 @@ const ManageCash: React.FC = () => {
   const [fundStatusFilter, setFundStatusFilter] = useState('all');
   const [fundSearch, setFundSearch] = useState('');
   const [fundReload, setFundReload] = useState(0);
+  const [payablesData, setPayablesData] = useState<any>(null);
+  const [payablesError, setPayablesError] = useState('');
+  const [payablesReload, setPayablesReload] = useState(0);
+  useEffect(() => {
+    if (!shopId || !isAdmin) { setPayablesData(null); return; }
+    let cancelled = false;
+    fetchPayablesData(shopId)
+      .then(data => { if (!cancelled) { setPayablesData(data); setPayablesError(''); } })
+      .catch(err => { if (!cancelled) setPayablesError(err?.message || 'Payables could not load. Run Muse SQL 19.'); });
+    return () => { cancelled = true; };
+  }, [shopId, isAdmin, payablesReload]);
   useEffect(() => {
     if (!shopId || !isAdmin) { setFundAdditions([]); return; }
     let cancelled = false;
@@ -158,6 +178,45 @@ const ManageCash: React.FC = () => {
   );
 
   const ownAccounts = activeAccounts.filter((a) => a.ownerShopId === shopId);
+  const bankGroup = totals.bankGroup;
+  const ownGroupAccount = ownAccounts.find((a) => isBankGroupAccount(a));
+  const isBankGroupHost = bankGroup?.isTotalHost ??
+    (ownGroupAccount && shopId ? isBankGroupTotalHost(ownGroupAccount, shopId) : false);
+  const bankGroupSummary = linkedSummaries.find((b) =>
+    (b.accounts ?? []).some((a) => isBankGroupAccount(a)));
+  const bankGroupDerivationText = bankGroup && bankGroup.isTotalHost
+    ? `incl. Askari total ${formatCurrency(bankGroup.total)} = this shop share ${formatCurrency(bankGroup.ownShare)} + ${bankGroup.otherShopName} share ${formatCurrency(bankGroup.otherShare)}` +
+      (bankGroupSummary ? ` (other share as of ${new Date(bankGroupSummary.fetchedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })})` : '')
+    : null;
+  // Other share as a transfer destination (rebalancing), from the linked
+  // summary. Only the total host ever receives it in the summary, so a
+  // non-host shop is never offered (or shown) the host share here.
+  const otherShareDestinations: FinanceAccountRow[] = isAdmin && shopId
+    ? linkedSummaries.flatMap((branch) => (branch.accounts ?? [])
+        .filter((a) => isBankGroupAccount(a) &&
+          String(a.bankGroupTotalShopId || '') === shopId)
+        .map((a) => ({
+          id: a.id, shopId: branch.shopId, ownerShopId: branch.shopId,
+          name: a.name, type: a.type || 'secondaryBank',
+          accountClass: 'online', shareScope: 'shopOnly', accessScope: 'adminOnly',
+          bankGroupKey: a.bankGroupKey ?? null,
+          bankGroupTotalShopId: a.bankGroupTotalShopId ?? null,
+          counterpartyShopId: a.counterpartyShopId ?? null,
+          bankName: null, accountNumber: null,
+          balance: a.balance, isOverdrawn: a.isOverdrawn,
+          isArchived: false, archivedAt: null,
+          createdAt: branch.fetchedAt, updatedAt: branch.fetchedAt,
+        })))
+    : [];
+  const canOpenTransfer = writableAccounts.length >= 2 ||
+    (Boolean(ownGroupAccount) && otherShareDestinations.length > 0);
+  // Non-host: the host share name must not appear, even inside old ledger
+  // descriptions written under the previous shared model.
+  const redactGroupText = (text: string | null | undefined): string => {
+    const value = redactAdminOnlyAccountText(text, isAdmin);
+    if (!ownGroupAccount || isBankGroupHost) return value;
+    return value.replace(/(askari|askeri)(?:\s+bank)?\s+(?:hostel\s*city|hostelcity)/gi, 'Owner account');
+  };
   const cashOnlineAccounts = activeAccounts.filter((a) => isCashOnlineAccount(a));
   const ownCashOnlineAccounts = ownAccounts.filter((a) => isCashOnlineAccount(a));
   const visibleFundAdditions = filterFundAdditions<FundAddition>(fundAdditions, {
@@ -170,6 +229,16 @@ const ManageCash: React.FC = () => {
     (a) => financeAccountClass(a) === 'currentLiability',
   );
 
+  const payables = useMemo(() => computePayables({
+    bills: payablesData?.bills || [],
+    financeAccounts: ownAccounts,
+    openingEntries: payablesData?.openingEntries || [],
+    fundAdditions: payablesData?.fundAdditions || [],
+    liabilityPayments: payablesData?.liabilityPayments || [],
+    liabilityCharges: payablesData?.liabilityCharges || [],
+    chartOfAccounts: payablesData?.chartOfAccounts || [],
+    customers: [],
+  }), [payablesData, ownAccounts]);
   const visibleAccountIds = useMemo(
     () => new Set(visibleAccounts.map((a) => a.id)),
     [visibleAccounts],
@@ -272,7 +341,11 @@ const ManageCash: React.FC = () => {
     );
     const canArchive =
       isOwned && acc.type === 'secondaryBank' && Math.round(Number(acc.balance) || 0) === 0;
-    const displayBalance = financeDisplayBalance(acc);
+    const isGroup = isBankGroupAccount(acc) && isOwned;
+    const showGroupTotal = Boolean(isGroup && bankGroup?.isTotalHost);
+    const displayBalance = showGroupTotal && bankGroup
+      ? bankGroup.total
+      : financeDisplayBalance(acc);
     return (
       <div
         key={acc.id}
@@ -294,6 +367,11 @@ const ManageCash: React.FC = () => {
                 {isAdminOnlyFinanceAccount(acc) && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-800">
                     {FINANCE_ACCESS_SCOPE_LABELS.adminOnly}
+                  </span>
+                )}
+                {isGroup && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-teal-100 text-teal-700">
+                    {showGroupTotal ? 'Askari total' : 'Askari share'}
                   </span>
                 )}
                 {acc.counterpartyShopId && (
@@ -329,20 +407,35 @@ const ManageCash: React.FC = () => {
           {(cls === 'otherCurrentAsset' || cls === 'currentLiability') && (
             <p className="text-[11px] text-slate-500 mt-1">Excluded from Cash + Online total.</p>
           )}
+          {showGroupTotal && bankGroup && (
+            <p className="text-[11px] text-slate-500 mt-1">
+              Askari total {formatCurrency(bankGroup.total)} = this shop share {formatCurrency(bankGroup.ownShare)} + {bankGroup.otherShopName} share {formatCurrency(bankGroup.otherShare)}.
+              Payments debit this shop share {formatCurrency(bankGroup.ownShare)} only.
+            </p>
+          )}
+          {isGroup && !showGroupTotal && (
+            <p className="text-[11px] text-slate-500 mt-1">
+              {isBankGroupHost
+                ? 'This shop Askari share. The Askari total appears once the linked shop summary loads.'
+                : "This shop's Askari share only. Payments debit this share."}
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
           {cls === 'currentLiability' ? (
             <button
-              onClick={() => setModal({ kind: 'transfer', toAccountId: acc.id })}
-              disabled={writableAccounts.length < 2}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-40"
+              onClick={() => isAdmin
+                ? setModal({ kind: 'payLiability', item: payables.items.find(i => i.kind === 'financeAccount' && i.targetId === acc.id) })
+                : setModal({ kind: 'transfer', toAccountId: acc.id })}
+              disabled={isAdmin ? ownCashOnlineAccounts.length === 0 : writableAccounts.length < 2}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-40"
             >
-              Transfer / Pay
+              Pay Liability
             </button>
           ) : (
             <button
               onClick={() => setModal({ kind: 'transfer', fromAccountId: acc.id })}
-              disabled={Math.round(Number(acc.balance) || 0) <= 0 || writableAccounts.length < 2}
+              disabled={Math.round(Number(acc.balance) || 0) <= 0 || !canOpenTransfer}
               className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-40"
             >
               Transfer Out
@@ -441,9 +534,18 @@ const ManageCash: React.FC = () => {
               Add Funds
             </button>
           )}
+          {isAdmin && (
+            <button
+              onClick={() => setModal({ kind: 'payLiability' })}
+              disabled={payables.items.length === 0 || ownCashOnlineAccounts.length === 0}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs uppercase tracking-wider transition-all disabled:opacity-50"
+            >
+              Pay Liability
+            </button>
+          )}
           <button
             onClick={() => setModal({ kind: 'transfer' })}
-            disabled={writableAccounts.length < 2}
+            disabled={!canOpenTransfer}
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs uppercase tracking-wider transition-all disabled:opacity-50"
           >
             <ArrowLeftRight size={16} />
@@ -490,16 +592,38 @@ const ManageCash: React.FC = () => {
           <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">This Shop Cash + Online Total</p>
           <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.ownShopCashOnlineTotal)}</p>
           <p className="text-[11px] text-slate-500 mt-2">Cash {formatCurrency(totals.ownCash)} · Primary Online {formatCurrency(totals.ownPrimary)}</p>
+          {bankGroupDerivationText && (
+            <p className="text-[11px] font-semibold text-teal-700 mt-1">{bankGroupDerivationText}</p>
+          )}
+          {ownGroupAccount && !isBankGroupHost && (
+            <p className="text-[11px] text-slate-500 mt-1">Incl. this shop Askari share {formatCurrency(ownGroupAccount.balance)} only.</p>
+          )}
         </div>
         <div className="glass-card p-5 border-l-4 border-l-cyan-500">
           <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Other Shop Cash + Online Total</p>
           <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.otherShopCashOnlineTotal)}</p>
           <p className="text-[11px] text-slate-500 mt-2">Linked shop accounts are listed at the end.</p>
+          {bankGroup?.isTotalHost && (
+            <p className="text-[11px] font-semibold text-teal-700 mt-1">
+              Incl. {bankGroup.otherShopName} Askari share {formatCurrency(bankGroup.otherShare)}, already counted in This Shop Askari total.
+            </p>
+          )}
+          {ownGroupAccount && !isBankGroupHost && (
+            <p className="text-[11px] text-slate-500 mt-1">Visible accounts only.</p>
+          )}
         </div>
         <div className="glass-card p-5 border-l-4 border-l-violet-600">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Both Shops Cash + Online Total</p>
+          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+            {ownGroupAccount && !isBankGroupHost ? 'Both Shops Cash + Online — Visible Total' : 'Both Shops Cash + Online Total'}
+          </p>
           <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.bothShopsCashOnlineTotal)}</p>
-          <p className="text-[11px] text-slate-500 mt-2">Combined Total (Cash + Online only)</p>
+          <p className="text-[11px] text-slate-500 mt-2">
+            {bankGroup?.isTotalHost
+              ? `This shop incl. Askari total ${formatCurrency(totals.ownShopCashOnlineTotal)} + Other shop ${formatCurrency(totals.otherShopCashOnlineTotal)} − ${bankGroup.otherShopName} Askari share ${formatCurrency(bankGroup.otherShare)} counted once.`
+              : ownGroupAccount && !isBankGroupHost
+                ? 'Visible total from this shop — excludes amounts not shown to this shop.'
+                : 'Combined Total (Cash + Online only)'}
+          </p>
         </div>
       </div>
 
@@ -631,8 +755,11 @@ const ManageCash: React.FC = () => {
                               <p className="font-semibold text-slate-800 truncate">{acc.name}</p>
                               <p className="text-[11px] text-slate-500">
                                 {FINANCE_ACCOUNT_CLASS_LABELS[cls]} · {FINANCE_SHARE_SCOPE_LABELS[scope]}
-                                {financeAccessScope({ type: acc.type, name: acc.name, accessScope: acc.accessScope }) === 'adminOnly' ? ' · Owner/Admin only' : ''}
+                                {financeAccessScope({ type: acc.type, name: acc.name, accessScope: acc.accessScope, bankGroupKey: acc.bankGroupKey }) === 'adminOnly' ? ' · Owner/Admin only' : ''}
                                 {acc.counterpartyShopId ? ' · Inter-shop' : ''}
+                                {isBankGroupAccount(acc) && bankGroup?.isTotalHost
+                                  ? ' · Askari share, counted in This Shop Askari total'
+                                  : isBankGroupAccount(acc) ? ' · Askari share' : ''}
                               </p>
                             </div>
                             <p className={cn("font-black whitespace-nowrap", acc.isOverdrawn && cls !== 'currentLiability' ? "text-rose-600" : "text-slate-900")}>
@@ -655,13 +782,79 @@ const ManageCash: React.FC = () => {
         )}
         <div className="glass-card p-5 border-l-4 border-l-violet-600 flex flex-col md:flex-row md:items-center justify-between gap-2">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Both Shops Cash + Online Total</p>
-            <p className="text-xs text-slate-500">This shop {formatCurrency(totals.ownShopCashOnlineTotal)} + Other shop {formatCurrency(totals.otherShopCashOnlineTotal)}. Assets/liabilities excluded.</p>
+            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+              {ownGroupAccount && !isBankGroupHost ? 'Both Shops Cash + Online — Visible Total' : 'Both Shops Cash + Online Total'}
+            </p>
+            <p className="text-xs text-slate-500">
+              {bankGroup?.isTotalHost
+                ? `This shop incl. Askari total ${formatCurrency(totals.ownShopCashOnlineTotal)} + Other shop ${formatCurrency(totals.otherShopCashOnlineTotal)} − ${bankGroup.otherShopName} Askari share ${formatCurrency(bankGroup.otherShare)} counted once. Assets/liabilities excluded.`
+                : ownGroupAccount && !isBankGroupHost
+                  ? `This shop ${formatCurrency(totals.ownShopCashOnlineTotal)} + Other shop visible ${formatCurrency(totals.otherShopCashOnlineTotal)}. Visible total — excludes amounts not shown to this shop. Assets/liabilities excluded.`
+                  : `This shop ${formatCurrency(totals.ownShopCashOnlineTotal)} + Other shop ${formatCurrency(totals.otherShopCashOnlineTotal)}. Assets/liabilities excluded.`}
+            </p>
           </div>
           <p className="text-3xl font-black text-slate-900">{formatCurrency(totals.bothShopsCashOnlineTotal)}</p>
         </div>
       </section>
 
+
+      {isAdmin && (
+        <>
+          <PayablesPanel items={payables.items} total={payables.total}
+            error={payablesError}
+            onPay={(item) => setModal({ kind: 'payLiability', item })} />
+          <section className="space-y-4">
+            <h2 className="text-lg font-bold text-slate-900 px-1">
+              Liability Payment History ({payablesData?.liabilityPayments?.length || 0})
+            </h2>
+            <p className="text-xs text-slate-500 px-1">
+              Vendor bill payments stay in Bills &amp; Expense history and are not duplicated here.
+            </p>
+            <div className="glass-card overflow-hidden"><div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead><tr className="bg-slate-50 text-[10px] uppercase tracking-widest text-slate-400">
+                  <th className="px-5 py-3">Date</th><th className="px-5 py-3">Liability</th>
+                  <th className="px-5 py-3">Paid from</th><th className="px-5 py-3">Amount</th>
+                  <th className="px-5 py-3">Status</th><th className="px-5 py-3">Action</th>
+                </tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(payablesData?.liabilityPayments || []).map((pay: LiabilityPayment) => (
+                    <tr key={pay.id}>
+                      <td className="px-5 py-3 text-xs text-slate-500">{String(pay.paymentDate).slice(0,10)}</td>
+                      <td className="px-5 py-3 font-semibold">{pay.targetLabel || pay.targetId}
+                        <span className="block text-xs text-slate-400">{[pay.reference,pay.note].filter(Boolean).join(' · ')}</span></td>
+                      <td className="px-5 py-3">{pay.paidFromAccountName || pay.paidFromAccountId}</td>
+                      <td className="px-5 py-3 font-black">{formatCurrency(pay.amount)}</td>
+                      <td className="px-5 py-3">{pay.status}</td>
+                      <td className="px-5 py-3 whitespace-nowrap">
+                        {pay.status === 'posted' && <>
+                          <button className="px-2 py-1 rounded-lg text-xs font-bold bg-violet-50 text-violet-700 mr-1"
+                            onClick={() => setModal({ kind: 'payLiability', editing: pay })}>Edit</button>
+                          <button className="px-2 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 mr-1"
+                            onClick={async () => {
+                              const reason = window.prompt('Reason for reversing liability payment?') || '';
+                              try { await reverseLiabilityPayment(pay.id, shopId, reason); await syncFinanceFromCloud(shopId); setPayablesReload(v=>v+1); toast.success('Liability payment reversed'); }
+                              catch(e) { toast.error(friendlyError(e,'Could not reverse payment.')); }
+                            }}>Reverse</button>
+                        </>}
+                        <button className="px-2 py-1 rounded-lg text-xs font-bold bg-rose-50 text-rose-700"
+                          onClick={async () => {
+                            if (!window.confirm('Delete liability payment? Posted money will be reversed first.')) return;
+                            try { await deleteLiabilityPayment(pay.id, shopId, 'deleted from Manage Cash'); await syncFinanceFromCloud(shopId); setPayablesReload(v=>v+1); toast.success('Liability payment deleted'); }
+                            catch(e) { toast.error(friendlyError(e,'Could not delete payment.')); }
+                          }}>Delete</button>
+                      </td>
+                    </tr>
+                  ))}
+                  {!(payablesData?.liabilityPayments || []).length && (
+                    <tr><td colSpan={6} className="px-5 py-8 text-center text-slate-400">No liability payments yet.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div></div>
+          </section>
+        </>
+      )}
 
       {isAdmin && (
         <section className="space-y-4">
@@ -859,10 +1052,10 @@ const ManageCash: React.FC = () => {
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-slate-600 max-w-xs">
-                        <p className="truncate font-medium text-slate-800">{redactAdminOnlyAccountText(tx.description, isAdmin) || '—'}</p>
+                        <p className="truncate font-medium text-slate-800">{redactGroupText(tx.description) || '—'}</p>
                         {(tx.paidTo || tx.notes) && (
                           <p className="text-xs text-slate-400 truncate">
-                            {[tx.paidTo ? `To: ${redactAdminOnlyAccountText(tx.paidTo, isAdmin)}` : '', redactAdminOnlyAccountText(tx.notes, isAdmin)].filter(Boolean).join(' · ')}
+                            {[tx.paidTo ? `To: ${redactGroupText(tx.paidTo)}` : '', redactGroupText(tx.notes)].filter(Boolean).join(' · ')}
                           </p>
                         )}
                       </td>
@@ -959,6 +1152,7 @@ const ManageCash: React.FC = () => {
         <TransferModal
           shopId={shopId}
           accounts={writableAccounts}
+          otherShareDestinations={otherShareDestinations}
           initialFromId={modal.fromAccountId}
           initialToId={modal.toAccountId}
           actor={actor}
@@ -982,6 +1176,17 @@ const ManageCash: React.FC = () => {
           editing={modal.editing}
           onClose={() => setModal({ kind: 'none' })}
           onSaved={() => { setFundReload((v) => v + 1); void syncFinanceFromCloud(shopId); }}
+        />
+      )}
+      {modal.kind === 'payLiability' && isAdmin && (
+        <PayLiabilityModal
+          shopId={shopId}
+          items={payables.items}
+          accounts={ownCashOnlineAccounts}
+          initialItem={modal.item}
+          editing={modal.editing}
+          onClose={() => setModal({ kind: 'none' })}
+          onSaved={() => { setPayablesReload(v => v + 1); void syncFinanceFromCloud(shopId); }}
         />
       )}
       {modal.kind === 'reverseTx' && (
@@ -1162,6 +1367,8 @@ const EditAccountModal: React.FC<{ shopId: string; account: FinanceAccountRow; o
   const [accessScope, setAccessScope] = useState<FinanceAccessScope>(financeAccessScope(account));
   const [saving, setSaving] = useState(false);
   const isSystemAccount = account.type !== 'secondaryBank';
+  const isGroupAccount = isBankGroupAccount(account);
+  const classificationLocked = isSystemAccount || isGroupAccount;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1201,7 +1408,7 @@ const EditAccountModal: React.FC<{ shopId: string; account: FinanceAccountRow; o
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Account Type</label>
-            <select value={accountClass} disabled={isSystemAccount}
+            <select value={accountClass} disabled={classificationLocked}
               onChange={(e) => setAccountClass(e.target.value as FinanceAccountClass)}
               className="mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm disabled:opacity-50">
               <option value="cash">Cash</option>
@@ -1212,7 +1419,7 @@ const EditAccountModal: React.FC<{ shopId: string; account: FinanceAccountRow; o
           </div>
           <div>
             <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Sharing</label>
-            <select value={shareScope} disabled={isSystemAccount}
+            <select value={shareScope} disabled={classificationLocked}
               onChange={(e) => setShareScope(e.target.value as FinanceShareScope)}
               className="mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm disabled:opacity-50">
               <option value="shopOnly">Only this shop</option>
@@ -1221,20 +1428,24 @@ const EditAccountModal: React.FC<{ shopId: string; account: FinanceAccountRow; o
           </div>
         </div>
         <p className="text-[11px] text-slate-500">
-          {isSystemAccount
-            ? 'Shop Cash and Primary Online classification, sharing and access are fixed.'
-            : 'Only Cash and Online count in totals. Changing to or from Current Liability requires zero balance.'}
+          {isGroupAccount
+            ? 'Askari bank-group share: Online, Only this shop and Owner/Admin only are fixed by the bank-group model and cannot be changed here.'
+            : isSystemAccount
+              ? 'Shop Cash and Primary Online classification, sharing and access are fixed.'
+              : 'Only Cash and Online count in totals. Changing to or from Current Liability requires zero balance.'}
         </p>
-        <label className={cn("flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3", isSystemAccount ? "opacity-60" : "cursor-pointer")}>
-          <input type="checkbox" disabled={isSystemAccount} checked={accessScope === 'adminOnly'}
+        <label className={cn("flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3", classificationLocked ? "opacity-60" : "cursor-pointer")}>
+          <input type="checkbox" disabled={classificationLocked} checked={accessScope === 'adminOnly'}
             onChange={(e) => setAccessScope(e.target.checked ? 'adminOnly' : 'allStaff')}
             className="mt-0.5 h-4 w-4 accent-amber-600" />
           <span>
             <span className="block text-xs font-black uppercase tracking-wider text-amber-900">Owner/Admin only</span>
             <span className="block text-[11px] text-amber-800">
-              {isSystemAccount
-                ? 'Shop Cash and Primary Online must remain available to cashiers.'
-                : 'Cashier login cannot see this account or balance, and cannot select/use it for exchange, expense, transfer, payout or payments.'}
+              {isGroupAccount
+                ? 'Askari shares are always Owner/Admin only — cashiers never see either share.'
+                : isSystemAccount
+                  ? 'Shop Cash and Primary Online must remain available to cashiers.'
+                  : 'Cashier login cannot see this account or balance, and cannot select/use it for exchange, expense, transfer, payout or payments.'}
             </span>
           </span>
         </label>
@@ -1335,11 +1546,12 @@ const OpeningBalanceModal: React.FC<{
 const TransferModal: React.FC<{
   shopId: string;
   accounts: FinanceAccountRow[];
+  otherShareDestinations?: FinanceAccountRow[];
   initialFromId?: string;
   initialToId?: string;
   actor: ActorMeta;
   onClose: () => void;
-}> = ({ shopId, accounts, initialFromId, initialToId, actor, onClose }) => {
+}> = ({ shopId, accounts, otherShareDestinations = [], initialFromId, initialToId, actor, onClose }) => {
   const defaultTo = initialToId || '';
   const defaultFrom = initialFromId ||
     accounts.find((a) => a.id !== defaultTo && Number(a.balance) > 0)?.id ||
@@ -1353,6 +1565,16 @@ const TransferModal: React.FC<{
   const [saving, setSaving] = useState(false);
 
   const fromAcc = accounts.find((a) => a.id === fromAccountId);
+  const fromIsGroupShare = Boolean(fromAcc && isBankGroupAccount(fromAcc) &&
+    fromAcc.ownerShopId === shopId);
+  const destinationAccounts = [
+    ...accounts.filter((acc) => acc.id !== fromAccountId),
+    // Rebalancing: own Askari share -> other shop Askari share.
+    ...(fromIsGroupShare
+      ? otherShareDestinations.filter((acc) => acc.id !== fromAccountId &&
+          String(acc.bankGroupKey) === String(fromAcc?.bankGroupKey))
+      : []),
+  ];
   const available = Math.round(Number(fromAcc?.balance) || 0);
   const parsedAmount = Number(amount) || 0;
   const exceedsBalance = parsedAmount > available;
@@ -1373,6 +1595,7 @@ const TransferModal: React.FC<{
         description: description || null,
         notes: notes || null,
         actor,
+        toAccountSnapshot: otherShareDestinations.find((a) => a.id === toAccountId),
       });
       toast.success('Transfer recorded');
       onClose();
@@ -1393,7 +1616,11 @@ const TransferModal: React.FC<{
             onChange={(e) => {
               const nextFrom = e.target.value;
               setFromAccountId(nextFrom);
-              if (nextFrom === toAccountId) {
+              const nextFromAcc = accounts.find((a) => a.id === nextFrom);
+              const destStillValid = accounts.some((a) => a.id === toAccountId && a.id !== nextFrom) ||
+                (Boolean(nextFromAcc && isBankGroupAccount(nextFromAcc)) &&
+                  otherShareDestinations.some((a) => a.id === toAccountId));
+              if (nextFrom === toAccountId || !destStillValid) {
                 setToAccountId(accounts.find((a) => a.id !== nextFrom)?.id || '');
               }
             }}
@@ -1402,10 +1629,15 @@ const TransferModal: React.FC<{
             {accounts.map((acc) => (
               <option key={acc.id} value={acc.id}>
                 {acc.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}{isAdminOnlyFinanceAccount(acc) ? ' · Owner/Admin only' : ''}
-                {acc.ownerShopId !== shopId ? ' · Other shop' : ''} (Avail: {formatCurrency(acc.balance)})
+                {acc.ownerShopId !== shopId ? ' · Other shop' : ''} ({isBankGroupAccount(acc) ? 'Share avail' : 'Avail'}: {formatCurrency(acc.balance)})
               </option>
             ))}
           </select>
+          {fromIsGroupShare && (
+            <p className="text-[11px] text-slate-500 mt-1">
+              Available is this shop Askari share only — transfers debit this share, not the Askari total.
+            </p>
+          )}
         </div>
         <div>
           <label className="text-xs font-bold uppercase tracking-wider text-slate-500">To Account</label>
@@ -1414,12 +1646,12 @@ const TransferModal: React.FC<{
             onChange={(e) => setToAccountId(e.target.value)}
             className="mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm"
           >
-            {accounts
-              .filter((acc) => acc.id !== fromAccountId)
-              .map((acc) => (
+            {destinationAccounts.map((acc) => (
                 <option key={acc.id} value={acc.id}>
                   {acc.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(acc)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(acc)]}{isAdminOnlyFinanceAccount(acc) ? ' · Owner/Admin only' : ''}
-                  {acc.ownerShopId !== shopId ? ' · Other shop' : ''} ({formatCurrency(financeDisplayBalance(acc))}{financeAccountClass(acc) === 'currentLiability' ? ' owed' : ''})
+                  {isBankGroupAccount(acc) && acc.ownerShopId !== shopId
+                    ? ` · Askari rebalance to other shop share (${formatCurrency(acc.balance)})`
+                    : `${acc.ownerShopId !== shopId ? ' · Other shop' : ''} (${isBankGroupAccount(acc) ? 'Share: ' : ''}${formatCurrency(financeDisplayBalance(acc))}${financeAccountClass(acc) === 'currentLiability' ? ' owed' : ''})`}
                 </option>
               ))}
           </select>
@@ -1530,7 +1762,7 @@ const PayoutModal: React.FC<{
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(a)]} · {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(a)]}
-                {a.ownerShopId !== shopId ? ' · Other shop' : ''} (Avail: {formatCurrency(a.balance)})
+                {a.ownerShopId !== shopId ? ' · Other shop' : ''} ({isBankGroupAccount(a) ? 'Share avail' : 'Avail'}: {formatCurrency(a.balance)})
               </option>
             ))}
           </select>
@@ -1645,7 +1877,7 @@ const AddFundsModal: React.FC<{
           <select value={accountId} onChange={(e) => setAccountId(e.target.value)} className={inputCls}>
             {accounts.map((a) => <option key={a.id} value={a.id}>
               {a.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(a)]}
-              {isAdminOnlyFinanceAccount(a) ? ' · Owner/Admin only' : ''} ({formatCurrency(a.balance)})
+              {isAdminOnlyFinanceAccount(a) ? ' · Owner/Admin only' : ''} ({isBankGroupAccount(a) ? 'Share: ' : ''}{formatCurrency(a.balance)})
             </option>)}
           </select></div>
         <div className="grid grid-cols-2 gap-3">
@@ -1741,3 +1973,97 @@ const ReverseTxModal: React.FC<{
 };
 
 export default ManageCash;
+
+const PayLiabilityModal: React.FC<{
+  shopId: string;
+  items: PayableItem[];
+  accounts: FinanceAccountRow[];
+  initialItem?: PayableItem;
+  editing?: LiabilityPayment;
+  onClose: () => void;
+  onSaved: () => void;
+}> = ({ shopId, items, accounts, initialItem, editing, onClose, onSaved }) => {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date());
+  const [itemKey, setItemKey] = useState(initialItem?.key || items[0]?.key || '');
+  const [accountId, setAccountId] = useState(editing?.paidFromAccountId || accounts[0]?.id || '');
+  const [amount, setAmount] = useState(String(editing?.amount || initialItem?.amount || ''));
+  const [date, setDate] = useState(editing ? String(editing.paymentDate).slice(0, 10) : today);
+  const [reference, setReference] = useState(editing?.reference || '');
+  const [note, setNote] = useState(editing?.note || '');
+  const [saving, setSaving] = useState(false);
+  const item = items.find(i => i.key === itemKey);
+  const account = accounts.find(a => a.id === accountId);
+  const maxAmount = editing
+    ? Number(editing.outstandingBefore || editing.amount)
+    : item?.amount || 0;
+  const submit = async () => {
+    const amt = Number(amount);
+    if (!accountId || !Number.isInteger(amt) || amt <= 0) {
+      toast.error('Enter whole rupees and select Cash/Online account.'); return;
+    }
+    if (amt > maxAmount) { toast.error(`Amount is more than outstanding ${formatCurrency(maxAmount)}.`); return; }
+    setSaving(true);
+    try {
+      if (editing) {
+        await updateLiabilityPayment({ id: editing.id, shopId, paidFromAccountId: accountId,
+          amount: amt, paymentDate: date, reference, note });
+      } else if (item) {
+        await payPayable({ shopId, item, paidFromAccountId: accountId,
+          amount: amt, paymentDate: date, reference, note });
+      }
+      toast.success(item?.kind === 'vendorBill'
+        ? 'Vendor bill payment recorded in Bills history'
+        : 'Liability payment recorded');
+      onSaved(); onClose();
+    } catch (e) { toast.error(friendlyError(e, 'Could not pay liability.')); }
+    finally { setSaving(false); }
+  };
+  const cls = 'w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm';
+  return (
+    <ModalShell title={editing ? 'Edit Liability Payment' : 'Pay Liability'} onClose={onClose}>
+      <div className="space-y-3">
+        {editing ? (
+          <p className="text-sm font-semibold">{editing.targetLabel || editing.targetId}</p>
+        ) : (
+          <label className="block text-xs font-bold text-slate-500">Liability
+            <select className={`${cls} mt-1`} value={itemKey} onChange={e => {
+              setItemKey(e.target.value);
+              const next = items.find(i => i.key === e.target.value);
+              setAmount(String(next?.amount || ''));
+            }}>
+              {items.map(i => <option key={i.key} value={i.key}>
+                {i.label} — {formatCurrency(i.amount)} owed
+              </option>)}
+            </select>
+          </label>
+        )}
+        <label className="block text-xs font-bold text-slate-500">Pay from own Cash / Online
+          <select className={`${cls} mt-1`} value={accountId} onChange={e => setAccountId(e.target.value)}>
+            {accounts.map(a => <option key={a.id} value={a.id}>
+              {a.name} — {formatCurrency(a.balance)}{a.accessScope === 'adminOnly' ? ' · Owner/Admin only, own share' : ''}
+            </option>)}
+          </select>
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="text-xs font-bold text-slate-500">Amount (full/partial)
+            <input className={`${cls} mt-1`} type="number" value={amount} onChange={e => setAmount(e.target.value)} />
+          </label>
+          <label className="text-xs font-bold text-slate-500">Date
+            <input className={`${cls} mt-1`} type="date" value={date} onChange={e => setDate(e.target.value)} />
+          </label>
+        </div>
+        <input className={cls} placeholder="Reference (optional)" value={reference} onChange={e => setReference(e.target.value)} />
+        <input className={cls} placeholder="Note (optional)" value={note} onChange={e => setNote(e.target.value)} />
+        <p className="text-xs text-slate-500">
+          Outstanding {formatCurrency(maxAmount)} → {formatCurrency(Math.max(0, maxAmount - (Number(amount) || 0)))}.
+          {account ? ` ${account.name} ${formatCurrency(account.balance)} → ${formatCurrency(account.balance - (Number(amount) || 0))}.` : ''}
+          {item?.kind === 'vendorBill' ? ' Uses existing Bills payment; no duplicate liability payment.' : ''}
+        </p>
+        <button disabled={saving} onClick={() => void submit()}
+          className="w-full py-3 rounded-xl bg-rose-600 text-white font-bold disabled:opacity-50">
+          {saving ? 'Saving…' : editing ? 'Save payment' : 'Pay liability'}
+        </button>
+      </div>
+    </ModalShell>
+  );
+};

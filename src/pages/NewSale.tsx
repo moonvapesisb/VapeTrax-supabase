@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Search,
   ShoppingCart,
@@ -21,27 +21,37 @@ import { useData } from '../contexts/DataContext';
 import { formatCurrency, cn } from '../lib/utils';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
 import { supabase } from '../lib/supabase';
-import { db } from '../lib/db';
+import { db, type FinanceAccountRow } from '../lib/db';
+import { useLiveQuery } from 'dexie-react-hooks';
 import toast from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
 import { applyRefillToBottles, compareClosedBottles, computeBottleStatusCounts, getAvailableMl, orderBottlesForRefill, parseBottleSizeMl, type BottleDoc } from '../lib/bottles';
 import { buildActorMeta } from '../lib/actor';
 import CustomerModal from '../components/customers/CustomerModal';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { reverseSaleImpact } from '../lib/salesReversal';
 import { REFILL_STEP_ML, isValidRefillMl, snapRefillMl, roundRupees } from '../lib/quantities';
-import { fetchLiveStock, refreshLocalProducts, refreshLocalBottles, refreshAfterSaleReversal } from '../lib/liveStock';
+import { fetchLiveStock, refreshLocalProducts, refreshLocalBottles, refreshLocalCustomers } from '../lib/liveStock';
 import { CLIENT_BUILD, getDeviceId } from '../lib/clientInfo';
 import Dexie from 'dexie';
-import { announceDeleted } from '../lib/liveSync';
+import { notifyTableChanged } from '../lib/liveSync';
 import { friendlyError } from '../lib/errors';
 import { REASONS, useShopPermissions } from '../lib/permissions';
 import {
   buildOptimisticCheckoutLedger,
   dexieFinanceStore,
-  newFinanceId,
 } from '../lib/financeAccounts';
-import { adjustAccountBalancesInStore } from '../lib/financeCore';
+import {
+  adjustAccountBalancesInStore,
+  canPayFromFinanceAccount,
+  financeAccessScope,
+  financeAccountClass,
+  isBankGroupAccount,
+} from '../lib/financeCore';
+import { syncFinanceFromCloud } from '../lib/sync';
+import { updateSaleReceipt } from '../lib/saleEdit';
+import { buildSaleEditSummary, paymentLegsOf, saleItemReservedAmount } from '../lib/saleEditSummary';
+import { karachiDateKey, karachiTodayKey } from '../lib/dates';
+import ConfirmEditSaleModal from '../components/pos/ConfirmEditSaleModal';
 import {
   computeAllowanceMonth, allowanceCartWarning, pktMonthKey,
   type AllowanceMonth, type AllowanceProfile,
@@ -86,7 +96,7 @@ interface CartItem {
 
 const NewSale: React.FC = () => {
   const { currentUser, shopId, userRole } = useAuth();
-  const { canDeleteSales: canEditSales } = useShopPermissions();
+  const { canEditSales } = useShopPermissions();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -122,6 +132,22 @@ const NewSale: React.FC = () => {
   const [splitAmounts, setSplitAmounts] = useState<SplitAmounts>(() => normalizeSplit(editSale?.splitAmounts));
   const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
   const [saleDateOverride, setSaleDateOverride] = useState<string>('');
+  // Edit mode only: the receipt's Karachi calendar date, the cash/online
+  // accounts the edited legs land in, and the confirmation step. The old
+  // accounts are worked out from the sale's finance transactions (below).
+  const [editDate, setEditDate] = useState<string>(() =>
+    isEditing ? (karachiDateKey(editSale.saleDate) ?? karachiTodayKey()) : '');
+  const [cashAccountId, setCashAccountId] = useState<string>('');
+  const [onlineAccountId, setOnlineAccountId] = useState<string>('');
+  const [oldCashAccount, setOldCashAccount] = useState<{ id: string; name: string } | null>(null);
+  const [oldOnlineAccount, setOldOnlineAccount] = useState<{ id: string; name: string } | null>(null);
+  const [oldAccountNets, setOldAccountNets] = useState<Map<string, number> | null>(null);
+  const [showEditConfirm, setShowEditConfirm] = useState(false);
+  // One edit id per confirmed edit: a retry after a network error reuses it
+  // (the server answers 'duplicate'), any cart/payment change resets it.
+  const editIdRef = useRef<string | null>(null);
+  const accountTouchedRef = useRef({ cash: false, online: false });
+  const financeAccountsRaw = useLiveQuery(() => db.financeAccounts.toArray(), []);
 
   // The POS cart survives a reload. An old sale being edited is never written
   // there: it would replace the saved cart and come back as a new sale later.
@@ -140,6 +166,109 @@ const NewSale: React.FC = () => {
   const [refillModalBottles, setRefillModalBottles] = useState<BottleDoc[] | null>(null);
   const REFILL_PRICE_PER_ML = 100;
   const actorMeta = useMemo(() => buildActorMeta({ currentUser, userRole }), [currentUser, userRole]);
+
+  // --- Edit mode: cash/online account pickers ---
+  // Options are the shop's writable Cash/Online accounts (the same rule as
+  // expenses): own-shop accounts plus shared linked ones, never archived.
+  // Editing is admin-only, so owner/admin accounts (Askari) are selectable.
+  const editAccountOptions = useMemo(() => {
+    const empty: { cash: FinanceAccountRow[]; online: FinanceAccountRow[] } = { cash: [], online: [] };
+    if (!isEditing || !shopId) return empty;
+    const order: Record<string, number> = { shopCash: 0, primaryOnline: 1, secondaryBank: 2 };
+    const usable = (financeAccountsRaw || [])
+      .filter(a => !a.isArchived && canPayFromFinanceAccount(a, shopId, canEditSales))
+      .sort((a, b) => {
+        const ownDiff = Number(a.ownerShopId !== shopId) - Number(b.ownerShopId !== shopId);
+        if (ownDiff !== 0) return ownDiff;
+        const typeDiff = (order[a.type] ?? 9) - (order[b.type] ?? 9);
+        if (typeDiff !== 0) return typeDiff;
+        return a.name.localeCompare(b.name);
+      });
+    return {
+      cash: usable.filter(a => financeAccountClass(a) === 'cash'),
+      online: usable.filter(a => financeAccountClass(a) === 'online'),
+    };
+  }, [financeAccountsRaw, isEditing, shopId, canEditSales]);
+
+  // Which accounts the old receipt's money sits in: net its finance
+  // transactions (sale in, saleReversal out) per account.
+  useEffect(() => {
+    if (!isEditing || !shopId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('finance_transactions')
+          .select('accountId,direction,amount')
+          .eq('referenceId', editSale.id)
+          .in('referenceType', ['sale', 'saleReversal']);
+        if (error) throw error;
+        const nets = new Map<string, number>();
+        for (const tx of data || []) {
+          const signed = (tx.direction === 'in' ? 1 : -1) * (Number(tx.amount) || 0);
+          nets.set(String(tx.accountId), (nets.get(String(tx.accountId)) || 0) + signed);
+        }
+        if (!cancelled) setOldAccountNets(nets);
+      } catch (err) {
+        // No ledger answer: the pickers fall back to the shop defaults and
+        // the server still reverses whatever the old receipt actually holds.
+        console.warn('[EditSale] Old account lookup failed', err);
+        if (!cancelled) setOldAccountNets(new Map());
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [isEditing, shopId, editSale?.id]);
+
+  // Prefill each picker: the account whose net matches the old leg wins,
+  // otherwise the shop's own Shop Cash / Primary Online. A picker the admin
+  // has already touched is never overwritten.
+  useEffect(() => {
+    if (!isEditing || !shopId || oldAccountNets === null) return;
+    const oldLegs = paymentLegsOf(editSale);
+    const pick = (options: FinanceAccountRow[], leg: number, defaultType: string) => {
+      if (leg > 0) {
+        const match = options.find(a => Math.round(oldAccountNets.get(a.id) || 0) === Math.round(leg));
+        if (match) return { account: match, matched: true };
+      }
+      const fallback = options.find(a => a.ownerShopId === shopId && a.type === defaultType) || options[0] || null;
+      return { account: fallback, matched: false };
+    };
+    const cashPick = pick(editAccountOptions.cash, oldLegs.cash, 'shopCash');
+    const onlinePick = pick(editAccountOptions.online, oldLegs.online, 'primaryOnline');
+    setOldCashAccount(cashPick.matched && cashPick.account ? { id: cashPick.account.id, name: cashPick.account.name } : null);
+    setOldOnlineAccount(onlinePick.matched && onlinePick.account ? { id: onlinePick.account.id, name: onlinePick.account.name } : null);
+    if (cashPick.account && !accountTouchedRef.current.cash) {
+      const id = cashPick.account.id;
+      setCashAccountId(prev => (prev && editAccountOptions.cash.some(a => a.id === prev) ? prev : id));
+    }
+    if (onlinePick.account && !accountTouchedRef.current.online) {
+      const id = onlinePick.account.id;
+      setOnlineAccountId(prev => (prev && editAccountOptions.online.some(a => a.id === prev) ? prev : id));
+    }
+  }, [isEditing, shopId, oldAccountNets, editAccountOptions, editSale]);
+
+  // Any change to the edited receipt starts a new edit id (see editIdRef).
+  useEffect(() => {
+    editIdRef.current = null;
+  }, [cart, paymentMethod, splitAmounts, selectedCustomerId, editDate, cashAccountId, onlineAccountId]);
+
+  // Stock the old receipt already holds, per product. While editing, that
+  // stock is the receipt's own: cart checks count it as available, so keeping
+  // an item never false-blocks when the shelf is otherwise empty.
+  const oldReservedByProduct = useMemo(() => {
+    const reserved = new Map<string, number>();
+    if (isEditing) {
+      for (const item of editSale?.items || []) {
+        if (!item?.productId) continue;
+        const id = String(item.productId);
+        reserved.set(id, (reserved.get(id) || 0) + saleItemReservedAmount(item));
+      }
+    }
+    return reserved;
+  }, [isEditing, editSale]);
+  const effectiveStock = (product: any): number => isEditing
+    ? (Number(product?.stockQuantity) || 0) + (oldReservedByProduct.get(String(product?.id)) || 0)
+    : product?.stockQuantity;
 
   // Employee monthly allowance (Sabtain/Talha): warning only, never blocks
   // checkout. Loaded when an employee customer is selected; any failure
@@ -231,7 +360,7 @@ const NewSale: React.FC = () => {
   };
 
   const addToCart = (product: any, type: 'regular' | 'refill' | 'full_bottle', amount?: number, customPrice?: number) => {
-    if (product.stockQuantity <= 0) {
+    if (effectiveStock(product) <= 0) {
       toast.error('Product is out of stock');
       return;
     }
@@ -247,7 +376,7 @@ const NewSale: React.FC = () => {
     }
 
     const isELiquid = product.category === 'e-liquid';
-    const availableStock = Number(product.stockQuantity) || 0;
+    const availableStock = Number(effectiveStock(product)) || 0;
     const bottleSizeMl = parseBottleSizeMl(product.bottleSize, 30);
 
     // --- Cart-wide stock validation (covers ALL sale types including refills) ---
@@ -312,7 +441,7 @@ const NewSale: React.FC = () => {
       const product = products.find(p => p.id === item.productId);
       if (product) {
         const isELiquid = product.category === 'e-liquid';
-        const availableStock = Number(product.stockQuantity) || 0;
+        const availableStock = Number(effectiveStock(product)) || 0;
         const bottleSizeMl = parseBottleSizeMl(product.bottleSize, 30);
 
         // Reserved amount from OTHER cart items for this product
@@ -358,6 +487,46 @@ const NewSale: React.FC = () => {
   const tax = 0; // configurable later
   const totalAmount = subtotal + tax;
 
+  // Cash / online / credit parts of the cart as it stands (edit pickers and
+  // the confirmation summary read these).
+  const currentLegs = paymentLegsOf({ totalAmount, paymentMethod, splitAmounts });
+
+  const editSummary = useMemo(() => {
+    if (!isEditing) return null;
+    const customerName = (id: string | null | undefined) =>
+      customers.find(c => c.id === id)?.name || (id ? 'Customer' : 'Walk-in');
+    return buildSaleEditSummary(
+      {
+        totalAmount: editSale.totalAmount,
+        paymentMethod: editSale.paymentMethod,
+        splitAmounts: editSale.splitAmounts,
+        customerId: editSale.customerId,
+        customerName: customerName(editSale.customerId),
+        saleDate: editSale.saleDate,
+        cashAccountId: oldCashAccount?.id,
+        cashAccountName: oldCashAccount?.name,
+        onlineAccountId: oldOnlineAccount?.id,
+        onlineAccountName: oldOnlineAccount?.name,
+        items: editSale.items,
+      },
+      {
+        totalAmount,
+        paymentMethod,
+        splitAmounts: paymentMethod === 'split' ? splitAmounts : null,
+        customerId: selectedCustomerId,
+        customerName: customerName(selectedCustomerId),
+        saleDate: editDate,
+        cashAccountId: currentLegs.cash > 0 ? cashAccountId : null,
+        cashAccountName: editAccountOptions.cash.find(a => a.id === cashAccountId)?.name || null,
+        onlineAccountId: currentLegs.online > 0 ? onlineAccountId : null,
+        onlineAccountName: editAccountOptions.online.find(a => a.id === onlineAccountId)?.name || null,
+        items: cart.map(item => ({ ...item, totalPrice: item.unitPrice * item.quantity })),
+      },
+      { today: karachiTodayKey() },
+    );
+  }, [isEditing, editSale, totalAmount, paymentMethod, splitAmounts, selectedCustomerId, customers,
+    editDate, cashAccountId, onlineAccountId, oldCashAccount, oldOnlineAccount, editAccountOptions, cart, currentLegs]);
+
   // Re-checks stock with the server just before selling. The local copy can be
   // out of date (another device, the Stock page), and stock must never go below
   // zero. Takes at most a few seconds; if the server can't be reached, the sale
@@ -396,10 +565,11 @@ const NewSale: React.FC = () => {
     }
   };
 
-  const handleCompleteSale = async () => {
+  /** Every check that must pass before a new sale is queued or an edit is confirmed. */
+  const validateBeforeSubmit = (): boolean => {
     if (cart.length === 0) {
       toast.error('Cart is empty');
-      return;
+      return false;
     }
 
     // Checked before anything is changed: an edited old sale may still hold
@@ -407,22 +577,22 @@ const NewSale: React.FC = () => {
     const badRefill = cart.find(item => item.saleType === 'refill' && !isValidRefillMl(item.refillAmount ?? 0));
     if (badRefill) {
       toast.error(`${badRefill.productName}: refill of ${badRefill.refillAmount} ml is not allowed. Remove it and add it again in 0.5 ml steps.`, { duration: 7000 });
-      return;
+      return false;
     }
     const badQuantity = cart.find(item => !(Number.isInteger(Number(item.quantity)) && Number(item.quantity) > 0));
     if (badQuantity) {
       toast.error(`${badQuantity.productName}: quantity ${badQuantity.quantity} is not allowed. Quantities must be whole numbers.`, { duration: 7000 });
-      return;
+      return false;
     }
     const badPrice = cart.find(item => !isValidLinePrice(item.unitPrice));
     if (badPrice) {
       toast.error(`${badPrice.productName}: price ${badPrice.unitPrice} is not allowed. Prices must be whole rupees above 0.`, { duration: 7000 });
-      return;
+      return false;
     }
 
     if (paymentMethod === 'credit' && !selectedCustomerId) {
       toast.error('Customer must be selected for credit sales');
-      return;
+      return false;
     }
 
     if (paymentMethod === 'split') {
@@ -434,34 +604,54 @@ const NewSale: React.FC = () => {
       for (const [label, value] of parts) {
         if (!Number.isFinite(value) || value < 0) {
           toast.error(`${label} amount must be zero or more.`);
-          return;
+          return false;
         }
         if (toPaisa(value) % 100 !== 0) {
           toast.error(`${label} amount must be whole rupees (no paisa).`);
-          return;
+          return false;
         }
       }
       const totalSplitPaisa = parts.reduce((sum, [, value]) => sum + toPaisa(value), 0);
       if (totalSplitPaisa !== toPaisa(totalAmount)) {
         toast.error(`Split amounts must equal total amount (${formatCurrency(totalAmount)}). Current split is ${formatCurrency(totalSplitPaisa / 100)}.`);
-        return;
+        return false;
       }
       if (splitAmounts.credit > 0 && !selectedCustomerId) {
         toast.error('Customer must be selected if split includes credit');
-        return;
+        return false;
       }
     }
 
     if (!shopId) {
       toast.error('Shop not loaded yet. Please wait a moment and try again.');
-      return;
+      return false;
     }
 
-    // Editing an old sale reverses it on the server first, which only the shop admin
-    // may do: never start it for anyone else (nothing would be saved).
+    // Editing an old sale is a server command only the shop admin may run:
+    // never start it for anyone else (nothing would be saved).
     if (isEditing && !canEditSales) {
       toast.error(REASONS.deleteSale);
-      return;
+      return false;
+    }
+
+    if (isEditing) {
+      if (editSale?.paymentMethod === 'return' || paymentMethod === 'return') {
+        toast.error('Return receipts cannot be edited.');
+        return false;
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(editDate) || editDate > karachiTodayKey()) {
+        toast.error('Choose a sale date that is today or earlier.');
+        return false;
+      }
+      const legs = paymentLegsOf({ totalAmount, paymentMethod, splitAmounts });
+      if (legs.cash > 0 && !editAccountOptions.cash.some(a => a.id === cashAccountId)) {
+        toast.error('Choose the cash account this sale goes into.');
+        return false;
+      }
+      if (legs.online > 0 && !editAccountOptions.online.some(a => a.id === onlineAccountId)) {
+        toast.error('Choose the online account this sale goes into.');
+        return false;
+      }
     }
 
     // Employee allowance overuse warns but never blocks the sale; the
@@ -469,10 +659,220 @@ const NewSale: React.FC = () => {
     if (allowanceWarning && (paymentMethod === 'credit' || splitAmounts.credit > 0)) {
       toast(`Allowance warning: ${allowanceWarning}`, { duration: 7000, icon: '⚠️' });
     }
+    return true;
+  };
 
+  /**
+   * Sale items, inventory logs and bottle/product updates for the cart,
+   * worked out against this device's copy of products and bottles. Shared by
+   * a new sale and an edit (an edit first simulates the old receipt's
+   * reversal in that copy, so bottles allocate as the server will see them).
+   */
+  const buildCartPayload = async (timestampIso: string) => {
+    const saleItems: any[] = [];
+    const inventoryLogs: any[] = [];
+    const bottleUpdates: any[] = [];
+    const productUpdates: any[] = [];
+
+    for (const item of cart) {
+      if (item.saleType === 'refill') {
+        const mlNeeded = (item.refillAmount || 0) * item.quantity;
+        if (mlNeeded <= 0) throw new Error(`Invalid refill amount for ${item.productName}`);
+
+        const productSnap = await db.products.get(item.productId);
+        const bottleSizeMl = parseBottleSizeMl(productSnap?.bottleSize, item.bottleSize || 30);
+
+        const bottlesData = (await db.bottles.where('productId').equals(item.productId).toArray()).filter(b => b.shopId === shopId);
+        
+        let bottles: BottleDoc[] = (bottlesData || []).map((d: any) => ({
+          id: d.id,
+          bottleSize: Number(d.bottleSize) || bottleSizeMl,
+          remainingMl: Number(d.remainingMl) || 0,
+          status: d.status,
+          createdAt: d.createdAt,
+          openedDate: d.openedDate,
+          updatedAt: d.updatedAt
+        }));
+
+        let availableMl = getAvailableMl(bottles.filter(b => b.status !== 'sold'));
+
+        if (availableMl < mlNeeded && (productSnap?.stockQuantity || 0) >= mlNeeded) {
+          const missingMl = (productSnap?.stockQuantity || 0) - availableMl;
+          const missingBottlesCount = Math.ceil(missingMl / bottleSizeMl);
+          const newBottlesToInsert = [];
+          for (let i = 0; i < missingBottlesCount; i++) {
+            newBottlesToInsert.push({
+              id: crypto.randomUUID(),
+              productId: item.productId,
+              shopId,
+              bottleSize: bottleSizeMl,
+              remainingMl: bottleSizeMl,
+              status: 'closed',
+              createdAt: timestampIso,
+              updatedAt: timestampIso
+            });
+          }
+          if (newBottlesToInsert.length > 0) {
+            const insertedBottles = newBottlesToInsert;
+            if (insertedBottles) {
+              insertedBottles.forEach((d: any) => {
+                bottles.push({
+                  id: d.id,
+                  bottleSize: Number(d.bottleSize) || bottleSizeMl,
+                  remainingMl: Number(d.remainingMl) || 0,
+                  status: d.status,
+                  createdAt: d.createdAt,
+                  openedDate: d.openedDate,
+                  updatedAt: d.updatedAt
+                });
+              });
+              availableMl = getAvailableMl(bottles.filter(b => b.status !== 'sold'));
+            }
+          }
+        }
+
+        if (availableMl < mlNeeded) throw new Error(`Insufficient ml for ${item.productName}. Needed ${mlNeeded}ml, available ${availableMl}ml.`);
+
+        const ordered = orderBottlesForRefill(bottles);
+        const { plans, mlApplied } = applyRefillToBottles({ orderedBottles: ordered, mlNeeded, openedDateValue: timestampIso });
+        if (mlApplied !== mlNeeded) throw new Error(`Unable to allocate full refill for ${item.productName}. Allocated ${mlApplied}ml of ${mlNeeded}ml.`);
+
+        const bottleChanges = [];
+        for (const p of plans) {
+          bottleUpdates.push({
+            id: p.bottleId,
+            productId: item.productId,
+            bottleSize: bottleSizeMl,
+            remainingMl: p.after.remainingMl,
+            status: p.after.status,
+            openedDate: p.after.openedDate || null,
+            updatedAt: timestampIso
+          });
+          bottleChanges.push({
+            bottleId: p.bottleId,
+            beforeRemainingMl: p.before.remainingMl,
+            afterRemainingMl: p.after.remainingMl,
+            beforeStatus: p.before.status,
+            afterStatus: p.after.status,
+            beforeOpenedDate: p.before.openedDate || null,
+            afterOpenedDate: null
+          });
+        }
+
+        productUpdates.push({ id: item.productId, deduction: mlNeeded });
+
+        // productSnap and bottleSizeMl are already fetched above
+        const itemCostPrice = (productSnap?.costPrice || 0) / bottleSizeMl * (item.refillAmount || 0);
+        const profit = (item.unitPrice * item.quantity) - (itemCostPrice * item.quantity);
+        
+        saleItems.push({
+          productId: item.productId, productName: item.productName, category: item.category, quantity: item.quantity,
+          unitPrice: item.unitPrice, costPrice: itemCostPrice, totalPrice: item.unitPrice * item.quantity,
+          totalCost: itemCostPrice * item.quantity, profit, saleType: item.saleType,
+          refillAmount: item.refillAmount || null, bottleSize: bottleSizeMl, bottleChanges
+        });
+
+        inventoryLogs.push({
+          id: crypto.randomUUID(), shopId, productId: item.productId, productName: item.productName,
+          action: 'sale', type: 'sale', mlChange: -mlNeeded, change: -mlNeeded, quantityChange: 0,
+          newStockMl: (Number(productSnap?.stockQuantity) || 0) - mlNeeded,
+          newStock: (Number(productSnap?.stockQuantity) || 0) - mlNeeded,
+          reason: `Sale: ${item.saleType}`, notes: `Refill ${item.refillAmount}ml x ${item.quantity}`,
+          ...actorMeta, createdAt: timestampIso, createdAtClient: timestampIso
+        });
+
+      } else if (item.saleType === 'full_bottle') {
+        const productSnap = await db.products.get(item.productId);
+        const bottleSizeMl = parseBottleSizeMl(productSnap?.bottleSize, item.bottleSize || 30);
+        
+        let closedBottles = (await db.bottles.where('productId').equals(item.productId).toArray()).filter(b => b.shopId === shopId && b.status === 'closed').sort(compareClosedBottles).slice(0, item.quantity);
+        
+        if ((!closedBottles || closedBottles.length < item.quantity) && (productSnap?.stockQuantity || 0) >= (bottleSizeMl * item.quantity)) {
+          const neededNew = item.quantity - (closedBottles ? closedBottles.length : 0);
+          const newBottlesToInsert = [];
+          for (let i = 0; i < neededNew; i++) {
+            newBottlesToInsert.push({
+              id: crypto.randomUUID(),
+              productId: item.productId,
+              shopId,
+              bottleSize: bottleSizeMl,
+              remainingMl: bottleSizeMl,
+              status: 'closed',
+              createdAt: timestampIso,
+              updatedAt: timestampIso
+            });
+          }
+          const insertedBottles = newBottlesToInsert;
+          if (insertedBottles) {
+            closedBottles = [...(closedBottles || []), ...insertedBottles];
+          }
+        }
+
+        if (!closedBottles || closedBottles.length < item.quantity) throw new Error(`Not enough full bottles for ${item.productName}`);
+
+        const bottleChanges = [];
+        for (const bottle of closedBottles) {
+          bottleUpdates.push({
+            id: bottle.id, productId: item.productId, bottleSize: bottleSizeMl, status: 'sold', remainingMl: 0, updatedAt: timestampIso
+          });
+          bottleChanges.push({
+            bottleId: bottle.id, beforeRemainingMl: Number(bottle.remainingMl) || bottleSizeMl,
+            afterRemainingMl: 0, beforeStatus: bottle.status || 'closed', afterStatus: 'sold',
+            beforeOpenedDate: bottle.openedDate || null, afterOpenedDate: bottle.openedDate || null
+          });
+        }
+
+        productUpdates.push({ id: item.productId, deduction: bottleSizeMl * item.quantity });
+        
+        const itemCostPrice = Number(productSnap?.costPrice) || 0;
+        const profit = (item.unitPrice * item.quantity) - (itemCostPrice * item.quantity);
+        
+        saleItems.push({
+          productId: item.productId, productName: item.productName, category: item.category, quantity: item.quantity,
+          unitPrice: item.unitPrice, costPrice: itemCostPrice, totalPrice: item.unitPrice * item.quantity,
+          totalCost: itemCostPrice * item.quantity, profit, saleType: item.saleType,
+          refillAmount: null, bottleSize: bottleSizeMl, bottleChanges
+        });
+
+        inventoryLogs.push({
+          id: crypto.randomUUID(), shopId, productId: item.productId, productName: item.productName,
+          action: 'sale', type: 'sale', mlChange: -(bottleSizeMl * item.quantity), change: -(bottleSizeMl * item.quantity),
+          quantityChange: -item.quantity, newStockMl: (Number(productSnap?.stockQuantity) || 0) - (bottleSizeMl * item.quantity),
+          newStock: (Number(productSnap?.stockQuantity) || 0) - (bottleSizeMl * item.quantity),
+          reason: `Sale: ${item.saleType}`, notes: `Full bottle x ${item.quantity}`,
+          ...actorMeta, createdAt: timestampIso, createdAtClient: timestampIso
+        });
+      } else {
+        const productSnap = await db.products.get(item.productId);
+        productUpdates.push({ id: item.productId, deduction: item.quantity });
+        
+        const itemCostPrice = Number(productSnap?.costPrice) || 0;
+        const profit = (item.unitPrice * item.quantity) - (itemCostPrice * item.quantity);
+        
+        saleItems.push({
+          productId: item.productId, productName: item.productName, category: item.category, quantity: item.quantity,
+          unitPrice: item.unitPrice, costPrice: itemCostPrice, totalPrice: item.unitPrice * item.quantity,
+          totalCost: itemCostPrice * item.quantity, profit, saleType: item.saleType, refillAmount: null
+        });
+
+        inventoryLogs.push({
+          id: crypto.randomUUID(), shopId, productId: item.productId, productName: item.productName,
+          action: 'sale', type: 'sale', change: -item.quantity, quantityChange: -item.quantity,
+          newStock: (Number(productSnap?.stockQuantity) || 0) - item.quantity,
+          reason: `Sale: ${item.saleType}`, notes: `Sale: ${item.saleType}`,
+          ...actorMeta, createdAt: timestampIso, createdAtClient: timestampIso
+        });
+      }
+    }
+
+    return { saleItems, inventoryLogs, bottleUpdates, productUpdates };
+  };
+
+  /** A new sale: optimistic on this device, queued for the server. */
+  const submitNewSale = async () => {
     setIsProcessing(true);
 
-    if (!isEditing && navigator.onLine) {
+    if (navigator.onLine) {
       const stockOk = await verifyStockWithServer();
       if (!stockOk) {
         setIsProcessing(false);
@@ -481,215 +881,8 @@ const NewSale: React.FC = () => {
     }
 
     try {
-      if (isEditing) {
-        await reverseSaleImpact(editSale, shopId, actorMeta, true);
-        const { error: delError } = await supabase.from('sales').delete().eq('id', editSale.id);
-        if (delError) throw new Error(`Failed to remove old sale: ${delError.message}`);
-        // The old sale's stock, bottles and udhaar were restored on the server only:
-        // bring the device copy up to date before the new sale is worked out.
-        announceDeleted('sales', [editSale.id]);
-        await refreshAfterSaleReversal(shopId, editSale);
-        const editedIds = Array.from(new Set<string>(cart.map(i => i.productId)));
-        await refreshLocalProducts(shopId, editedIds);
-        await refreshLocalBottles(shopId, cart.filter(i => i.category === 'e-liquid').map(i => i.productId));
-      }
-
-      const saleItems = [];
-      const inventoryLogs = [];
-      const bottleUpdates = [];
-      const productUpdates = [];
       const timestampIso = new Date().toISOString();
-
-      for (const item of cart) {
-        if (item.saleType === 'refill') {
-          const mlNeeded = (item.refillAmount || 0) * item.quantity;
-          if (mlNeeded <= 0) throw new Error(`Invalid refill amount for ${item.productName}`);
-
-          const productSnap = await db.products.get(item.productId);
-          const bottleSizeMl = parseBottleSizeMl(productSnap?.bottleSize, item.bottleSize || 30);
-
-          const bottlesData = (await db.bottles.where('productId').equals(item.productId).toArray()).filter(b => b.shopId === shopId);
-          
-          let bottles: BottleDoc[] = (bottlesData || []).map((d: any) => ({
-            id: d.id,
-            bottleSize: Number(d.bottleSize) || bottleSizeMl,
-            remainingMl: Number(d.remainingMl) || 0,
-            status: d.status,
-            createdAt: d.createdAt,
-            openedDate: d.openedDate,
-            updatedAt: d.updatedAt
-          }));
-
-          let availableMl = getAvailableMl(bottles.filter(b => b.status !== 'sold'));
-
-          if (availableMl < mlNeeded && (productSnap?.stockQuantity || 0) >= mlNeeded) {
-            const missingMl = (productSnap?.stockQuantity || 0) - availableMl;
-            const missingBottlesCount = Math.ceil(missingMl / bottleSizeMl);
-            const newBottlesToInsert = [];
-            for (let i = 0; i < missingBottlesCount; i++) {
-              newBottlesToInsert.push({
-                id: crypto.randomUUID(),
-                productId: item.productId,
-                shopId,
-                bottleSize: bottleSizeMl,
-                remainingMl: bottleSizeMl,
-                status: 'closed',
-                createdAt: timestampIso,
-                updatedAt: timestampIso
-              });
-            }
-            if (newBottlesToInsert.length > 0) {
-              const insertedBottles = newBottlesToInsert;
-              if (insertedBottles) {
-                insertedBottles.forEach((d: any) => {
-                  bottles.push({
-                    id: d.id,
-                    bottleSize: Number(d.bottleSize) || bottleSizeMl,
-                    remainingMl: Number(d.remainingMl) || 0,
-                    status: d.status,
-                    createdAt: d.createdAt,
-                    openedDate: d.openedDate,
-                    updatedAt: d.updatedAt
-                  });
-                });
-                availableMl = getAvailableMl(bottles.filter(b => b.status !== 'sold'));
-              }
-            }
-          }
-
-          if (availableMl < mlNeeded) throw new Error(`Insufficient ml for ${item.productName}. Needed ${mlNeeded}ml, available ${availableMl}ml.`);
-
-          const ordered = orderBottlesForRefill(bottles);
-          const { plans, mlApplied } = applyRefillToBottles({ orderedBottles: ordered, mlNeeded, openedDateValue: timestampIso });
-          if (mlApplied !== mlNeeded) throw new Error(`Unable to allocate full refill for ${item.productName}. Allocated ${mlApplied}ml of ${mlNeeded}ml.`);
-
-          const bottleChanges = [];
-          for (const p of plans) {
-            bottleUpdates.push({
-              id: p.bottleId,
-              productId: item.productId,
-              bottleSize: bottleSizeMl,
-              remainingMl: p.after.remainingMl,
-              status: p.after.status,
-              openedDate: p.after.openedDate || null,
-              updatedAt: timestampIso
-            });
-            bottleChanges.push({
-              bottleId: p.bottleId,
-              beforeRemainingMl: p.before.remainingMl,
-              afterRemainingMl: p.after.remainingMl,
-              beforeStatus: p.before.status,
-              afterStatus: p.after.status,
-              beforeOpenedDate: p.before.openedDate || null,
-              afterOpenedDate: null
-            });
-          }
-
-          productUpdates.push({ id: item.productId, deduction: mlNeeded });
-
-          // productSnap and bottleSizeMl are already fetched above
-          const itemCostPrice = (productSnap?.costPrice || 0) / bottleSizeMl * (item.refillAmount || 0);
-          const profit = (item.unitPrice * item.quantity) - (itemCostPrice * item.quantity);
-          
-          saleItems.push({
-            productId: item.productId, productName: item.productName, category: item.category, quantity: item.quantity,
-            unitPrice: item.unitPrice, costPrice: itemCostPrice, totalPrice: item.unitPrice * item.quantity,
-            totalCost: itemCostPrice * item.quantity, profit, saleType: item.saleType,
-            refillAmount: item.refillAmount || null, bottleSize: bottleSizeMl, bottleChanges
-          });
-
-          inventoryLogs.push({
-            id: crypto.randomUUID(), shopId, productId: item.productId, productName: item.productName,
-            action: 'sale', type: 'sale', mlChange: -mlNeeded, change: -mlNeeded, quantityChange: 0,
-            newStockMl: (Number(productSnap?.stockQuantity) || 0) - mlNeeded,
-            newStock: (Number(productSnap?.stockQuantity) || 0) - mlNeeded,
-            reason: `Sale: ${item.saleType}`, notes: `Refill ${item.refillAmount}ml x ${item.quantity}`,
-            ...actorMeta, createdAt: timestampIso, createdAtClient: timestampIso
-          });
-
-        } else if (item.saleType === 'full_bottle') {
-          const productSnap = await db.products.get(item.productId);
-          const bottleSizeMl = parseBottleSizeMl(productSnap?.bottleSize, item.bottleSize || 30);
-          
-          let closedBottles = (await db.bottles.where('productId').equals(item.productId).toArray()).filter(b => b.shopId === shopId && b.status === 'closed').sort(compareClosedBottles).slice(0, item.quantity);
-          
-          if ((!closedBottles || closedBottles.length < item.quantity) && (productSnap?.stockQuantity || 0) >= (bottleSizeMl * item.quantity)) {
-            const neededNew = item.quantity - (closedBottles ? closedBottles.length : 0);
-            const newBottlesToInsert = [];
-            for (let i = 0; i < neededNew; i++) {
-              newBottlesToInsert.push({
-                id: crypto.randomUUID(),
-                productId: item.productId,
-                shopId,
-                bottleSize: bottleSizeMl,
-                remainingMl: bottleSizeMl,
-                status: 'closed',
-                createdAt: timestampIso,
-                updatedAt: timestampIso
-              });
-            }
-            const insertedBottles = newBottlesToInsert;
-            if (insertedBottles) {
-              closedBottles = [...(closedBottles || []), ...insertedBottles];
-            }
-          }
-
-          if (!closedBottles || closedBottles.length < item.quantity) throw new Error(`Not enough full bottles for ${item.productName}`);
-
-          const bottleChanges = [];
-          for (const bottle of closedBottles) {
-            bottleUpdates.push({
-              id: bottle.id, productId: item.productId, bottleSize: bottleSizeMl, status: 'sold', remainingMl: 0, updatedAt: timestampIso
-            });
-            bottleChanges.push({
-              bottleId: bottle.id, beforeRemainingMl: Number(bottle.remainingMl) || bottleSizeMl,
-              afterRemainingMl: 0, beforeStatus: bottle.status || 'closed', afterStatus: 'sold',
-              beforeOpenedDate: bottle.openedDate || null, afterOpenedDate: bottle.openedDate || null
-            });
-          }
-
-          productUpdates.push({ id: item.productId, deduction: bottleSizeMl * item.quantity });
-          
-          const itemCostPrice = Number(productSnap?.costPrice) || 0;
-          const profit = (item.unitPrice * item.quantity) - (itemCostPrice * item.quantity);
-          
-          saleItems.push({
-            productId: item.productId, productName: item.productName, category: item.category, quantity: item.quantity,
-            unitPrice: item.unitPrice, costPrice: itemCostPrice, totalPrice: item.unitPrice * item.quantity,
-            totalCost: itemCostPrice * item.quantity, profit, saleType: item.saleType,
-            refillAmount: null, bottleSize: bottleSizeMl, bottleChanges
-          });
-
-          inventoryLogs.push({
-            id: crypto.randomUUID(), shopId, productId: item.productId, productName: item.productName,
-            action: 'sale', type: 'sale', mlChange: -(bottleSizeMl * item.quantity), change: -(bottleSizeMl * item.quantity),
-            quantityChange: -item.quantity, newStockMl: (Number(productSnap?.stockQuantity) || 0) - (bottleSizeMl * item.quantity),
-            newStock: (Number(productSnap?.stockQuantity) || 0) - (bottleSizeMl * item.quantity),
-            reason: `Sale: ${item.saleType}`, notes: `Full bottle x ${item.quantity}`,
-            ...actorMeta, createdAt: timestampIso, createdAtClient: timestampIso
-          });
-        } else {
-          const productSnap = await db.products.get(item.productId);
-          productUpdates.push({ id: item.productId, deduction: item.quantity });
-          
-          const itemCostPrice = Number(productSnap?.costPrice) || 0;
-          const profit = (item.unitPrice * item.quantity) - (itemCostPrice * item.quantity);
-          
-          saleItems.push({
-            productId: item.productId, productName: item.productName, category: item.category, quantity: item.quantity,
-            unitPrice: item.unitPrice, costPrice: itemCostPrice, totalPrice: item.unitPrice * item.quantity,
-            totalCost: itemCostPrice * item.quantity, profit, saleType: item.saleType, refillAmount: null
-          });
-
-          inventoryLogs.push({
-            id: crypto.randomUUID(), shopId, productId: item.productId, productName: item.productName,
-            action: 'sale', type: 'sale', change: -item.quantity, quantityChange: -item.quantity,
-            newStock: (Number(productSnap?.stockQuantity) || 0) - item.quantity,
-            reason: `Sale: ${item.saleType}`, notes: `Sale: ${item.saleType}`,
-            ...actorMeta, createdAt: timestampIso, createdAtClient: timestampIso
-          });
-        }
-      }
+      const { saleItems, inventoryLogs, bottleUpdates, productUpdates } = await buildCartPayload(timestampIso);
 
       const totalCOGS = saleItems.reduce((acc, item) => acc + (item.totalCost || 0), 0);
       const totalProfit = totalAmount - totalCOGS;
@@ -697,17 +890,7 @@ const NewSale: React.FC = () => {
       let finalSaleDateIso = timestampIso;
       let finalSaleDateClientIso = timestampIso;
 
-      const extractDate = (val: any): Date => {
-        if (!val) return new Date();
-        if (typeof val.toDate === 'function') return val.toDate();
-        if (val.seconds !== undefined) return new Date(val.seconds * 1000);
-        return new Date(val);
-      };
-
-      if (isEditing) {
-        finalSaleDateIso = extractDate(editSale.saleDate).toISOString();
-        finalSaleDateClientIso = extractDate(editSale.saleDateClient).toISOString();
-      } else if (saleDateOverride) {
+      if (saleDateOverride) {
         const d = new Date();
         const [y, m, day] = saleDateOverride.split('-').map(Number);
         d.setFullYear(y, m - 1, day);
@@ -715,16 +898,14 @@ const NewSale: React.FC = () => {
         finalSaleDateClientIso = d.toISOString();
       }
 
-      const saleId = isEditing ? editSale.id : crypto.randomUUID();
-      const ledgerEpoch = isEditing ? newFinanceId().slice(0, 8) : undefined;
+      const saleId = crypto.randomUUID();
       const finalSplit = paymentMethod === 'split' ? normalizeSplit(splitAmounts) : null;
       const saleData: Record<string, unknown> = {
         id: saleId, customerId: selectedCustomerId, shopId, totalAmount, totalCOGS, totalProfit,
         paymentMethod, items: saleItems, ...actorMeta, splitAmounts: finalSplit,
         saleDate: finalSaleDateIso, saleDateClient: finalSaleDateClientIso,
-        createdAt: isEditing ? editSale.createdAt : timestampIso,
+        createdAt: timestampIso,
         updatedAt: timestampIso,
-        ...(ledgerEpoch ? { ledgerEpoch } : {}),
         // Which app build and device sent this sale (counted per build on the server).
         clientBuild: CLIENT_BUILD,
         deviceId: getDeviceId()
@@ -758,7 +939,7 @@ const NewSale: React.FC = () => {
           const ledger = buildOptimisticCheckoutLedger({
             shopId,
             saleId: String(saleId),
-            ledgerEpoch,
+            ledgerEpoch: undefined,
             paymentMethod,
             totalAmount,
             splitAmounts: finalSplit,
@@ -806,7 +987,6 @@ const NewSale: React.FC = () => {
       setShowSuccessOverlay(true);
       setTimeout(() => {
         setShowSuccessOverlay(false);
-        if (isEditing) navigate('/sales');
       }, 1200);
 
     } catch (error: any) {
@@ -817,6 +997,230 @@ const NewSale: React.FC = () => {
         : friendlyError(error, 'The sale could not be completed. Please try again.'), { duration: 7000 });
       setIsProcessing(false);
     }
+  };
+
+  /**
+   * An edited receipt: one atomic server command (edit_sale_receipt) reverses
+   * the old receipt and applies the edited one under the same sale id, or
+   * nothing changes. Online only, never queued, and nothing is written
+   * optimistically: this device's copy is refreshed from the server after.
+   */
+  const submitEditSale = async () => {
+    if (isProcessing) return;
+    if (!navigator.onLine) {
+      toast.error('Editing a sale needs internet. Check the connection and try again.');
+      return;
+    }
+    if (!validateBeforeSubmit() || !shopId) {
+      setShowEditConfirm(false);
+      return;
+    }
+
+    const oldItems: any[] = Array.isArray(editSale?.items) ? editSale.items : [];
+    const unionProductIds = Array.from(new Set<string>([
+      ...oldItems.map(i => i?.productId).filter(Boolean).map(String),
+      ...cart.map(i => i.productId),
+    ]));
+    const bottleProductIds = Array.from(new Set<string>([
+      ...oldItems
+        .filter(i => i?.productId && (i.saleType === 'refill' || i.saleType === 'full_bottle' || i.category === 'e-liquid'))
+        .map(i => String(i.productId)),
+      ...cart
+        .filter(i => i.category === 'e-liquid' || i.saleType === 'refill' || i.saleType === 'full_bottle')
+        .map(i => i.productId),
+    ]));
+    // After the edit, success or failure, the device copy is read again from
+    // the server (which a failed edit leaves unchanged), so it ends matching.
+    setIsProcessing(true);
+    let simulatedReversal = false;
+    try {
+      // A checkout for this same sale still waiting to sync would fight the
+      // edit on the server: let it land first.
+      const queue = await db.syncQueue.toArray();
+      const pendingCheckout = queue.some(op =>
+        op.type === 'process_checkout'
+        && op.status === 'pending'
+        && !op.localRollback?.rolledBack
+        && String((op.payload?.p_sale_data as any)?.id) === String(editSale.id));
+      if (pendingCheckout) {
+        throw new Error('This sale is still waiting to sync on this device. Wait for it to sync, then edit it.');
+      }
+
+      const [productsOk, bottlesOk] = await Promise.all([
+        refreshLocalProducts(shopId, unionProductIds),
+        bottleProductIds.length ? refreshLocalBottles(shopId, bottleProductIds) : Promise.resolve(true),
+      ]);
+      if (!productsOk || !bottlesOk) {
+        throw new Error('Editing a sale needs internet. The server could not be reached, so nothing was changed.');
+      }
+
+      // Simulate the old receipt's reversal in the device copy only, so the
+      // shared cart-payload code allocates bottles against the levels the
+      // server will have after reversing. Stock goes back up by what the old
+      // lines held; each bottle regains its before-after ml, capped at full,
+      // closed again only when it was closed before and is full again.
+      await db.transaction('rw', [db.products, db.bottles], async () => {
+        for (const item of oldItems) {
+          if (item?.productId) {
+            const reserved = saleItemReservedAmount(item);
+            if (reserved) {
+              const prod = await db.products.get(String(item.productId));
+              if (prod) {
+                await db.products.update(prod.id, {
+                  stockQuantity: (Number(prod.stockQuantity) || 0) + reserved,
+                });
+              }
+            }
+          }
+          const bottleChanges = Array.isArray(item?.bottleChanges) ? item.bottleChanges : [];
+          for (const bc of bottleChanges) {
+            if (!bc?.bottleId) continue;
+            const bottle = await db.bottles.get(String(bc.bottleId));
+            if (!bottle) continue;
+            const bottleSize = Number(bottle.bottleSize) || parseBottleSizeMl(item?.bottleSize, 30);
+            const before = Number(bc.beforeRemainingMl);
+            const after = Number(bc.afterRemainingMl);
+            const restored = Number.isFinite(before) && Number.isFinite(after)
+              ? (Number(bottle.remainingMl) || 0) + (before - after)
+              : (Number.isFinite(before) ? before : (Number(bottle.remainingMl) || 0));
+            const remainingMl = Math.min(bottleSize, Math.max(0, restored));
+            const status = bc.beforeStatus === 'closed' && remainingMl >= bottleSize ? 'closed' : 'opened';
+            const openedDate = status === 'closed'
+              ? (bc.beforeOpenedDate ?? null)
+              : (bottle.openedDate ?? bc.beforeOpenedDate ?? null);
+            await db.bottles.update(bottle.id, { remainingMl, status, openedDate });
+          }
+        }
+      });
+      simulatedReversal = true;
+
+      const timestampIso = new Date().toISOString();
+      const { saleItems, inventoryLogs, bottleUpdates, productUpdates } = await buildCartPayload(timestampIso);
+      const totalCOGS = saleItems.reduce((acc, item) => acc + (item.totalCost || 0), 0);
+      const totalProfit = totalAmount - totalCOGS;
+      const finalSplit = paymentMethod === 'split' ? normalizeSplit(splitAmounts) : null;
+      const legs = paymentLegsOf({ totalAmount, paymentMethod, splitAmounts });
+
+      // Unchanged date: the original timestamps go back exactly as they are.
+      // Changed date: the same time of day on the new Karachi calendar date
+      // (both fields shift by the same whole days, keeping their difference).
+      const extractDate = (val: any): Date => {
+        if (!val) return new Date();
+        if (typeof val.toDate === 'function') return val.toDate();
+        if (val.seconds !== undefined) return new Date(val.seconds * 1000);
+        return new Date(val);
+      };
+      const oldDateKey = karachiDateKey(editSale.saleDate);
+      let finalSaleDateIso: string;
+      let finalSaleDateClientIso: string;
+      if (!editDate || editDate === oldDateKey) {
+        finalSaleDateIso = typeof editSale.saleDate === 'string'
+          ? editSale.saleDate
+          : extractDate(editSale.saleDate).toISOString();
+        finalSaleDateClientIso = typeof editSale.saleDateClient === 'string'
+          ? editSale.saleDateClient
+          : (editSale.saleDateClient ? extractDate(editSale.saleDateClient).toISOString() : finalSaleDateIso);
+      } else {
+        const dayMs = 24 * 60 * 60 * 1000;
+        const shiftMs = oldDateKey
+          ? Math.round((Date.parse(`${editDate}T00:00:00Z`) - Date.parse(`${oldDateKey}T00:00:00Z`)) / dayMs) * dayMs
+          : 0;
+        finalSaleDateIso = new Date(extractDate(editSale.saleDate).getTime() + shiftMs).toISOString();
+        finalSaleDateClientIso = new Date(
+          extractDate(editSale.saleDateClient || editSale.saleDate).getTime() + shiftMs,
+        ).toISOString();
+      }
+
+      if (!editIdRef.current) editIdRef.current = crypto.randomUUID();
+      const saleData: Record<string, unknown> = {
+        id: editSale.id,
+        customerId: selectedCustomerId,
+        shopId,
+        totalAmount,
+        totalCOGS,
+        totalProfit,
+        paymentMethod,
+        splitAmounts: finalSplit,
+        items: saleItems,
+        saleDate: finalSaleDateIso,
+        saleDateClient: finalSaleDateClientIso,
+        createdAt: editSale.createdAt,
+        actorName: actorMeta.actorName,
+        actorRole: actorMeta.actorRole,
+        ...(legs.cash > 0 ? { cashAccountId } : {}),
+        ...(legs.online > 0 ? { onlineAccountId } : {}),
+        // Which app build and device sent this edit. No ledgerEpoch: the
+        // server sets it from the edit id.
+        clientBuild: CLIENT_BUILD,
+        deviceId: getDeviceId(),
+      };
+
+      const result = await updateSaleReceipt({
+        shopId,
+        saleId: String(editSale.id),
+        editId: editIdRef.current,
+        expectedUpdatedAt: editSale.updatedAt ?? null,
+        saleData,
+        productUpdates,
+        bottleUpdates,
+        inventoryLogs,
+      });
+
+      // The server has the edited receipt: bring this device's copy (stock,
+      // bottles, both customers, finance) back in line with it.
+      const customerIds = Array.from(new Set(
+        [editSale.customerId, selectedCustomerId].filter(Boolean).map(String),
+      ));
+      const refreshResults = await Promise.all([
+        refreshLocalProducts(shopId, unionProductIds),
+        bottleProductIds.length ? refreshLocalBottles(shopId, bottleProductIds) : Promise.resolve(true),
+        customerIds.length ? refreshLocalCustomers(shopId, customerIds) : Promise.resolve(true),
+        syncFinanceFromCloud(shopId),
+      ]);
+      notifyTableChanged('sales', { event: 'UPDATE', ids: [String(editSale.id)] });
+      setShowEditConfirm(false);
+      toast.success(result.status === 'duplicate'
+        ? `Sale already updated: ${formatCurrency(result.oldTotal)} -> ${formatCurrency(result.newTotal)}`
+        : `Sale updated: ${formatCurrency(result.oldTotal)} -> ${formatCurrency(result.newTotal)}`);
+      if (refreshResults.some(ok => !ok)) {
+        toast('This device could not refresh stock and accounts just now; they will catch up on the next sync.',
+          { duration: 7000, icon: '⚠️' });
+      }
+      navigate('/sales');
+    } catch (error: any) {
+      console.error('Sale edit error:', error);
+      let deviceCopyStale = false;
+      if (simulatedReversal) {
+        const [productsOk, bottlesOk] = await Promise.all([
+          refreshLocalProducts(shopId, unionProductIds),
+          bottleProductIds.length ? refreshLocalBottles(shopId, bottleProductIds) : Promise.resolve(true),
+        ]).catch(err => {
+          console.warn('[EditSale] Refresh after failed edit failed', err);
+          return [false, false] as const;
+        });
+        deviceCopyStale = !productsOk || !bottlesOk;
+      }
+      setShowEditConfirm(false);
+      toast.error(
+        friendlyError(error, 'The sale could not be updated. Nothing was changed; please try again.')
+        + (deviceCopyStale ? ' This device could not re-read stock just now; reload the app to resync it.' : ''),
+        { duration: 7000 });
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleCompleteSale = async () => {
+    if (!validateBeforeSubmit()) return;
+    if (isEditing) {
+      if (!navigator.onLine) {
+        toast.error('Editing a sale needs internet. Check the connection and try again.');
+        return;
+      }
+      setShowEditConfirm(true);
+      return;
+    }
+    await submitNewSale();
   };
 
   if (productsLoading || customersLoading) return <LoadingSpinner />;
@@ -866,7 +1270,7 @@ const NewSale: React.FC = () => {
         {/* Product Cards Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5 xl:overflow-y-auto pb-6 xl:pr-2 xl:-mr-2 style-scrollbar">
           {displayProducts.map((product) => {
-            const isOutOfStock = product.stockQuantity <= 0;
+            const isOutOfStock = effectiveStock(product) <= 0;
             const isELiquid = product.category === 'e-liquid';
 
             return (
@@ -1113,8 +1517,23 @@ const NewSale: React.FC = () => {
               </div>
             )}
 
-            {/* Sale Date Override */}
-            {!isEditing && (
+            {/* Sale Date: the receipt's date when editing, an optional override for a new sale */}
+            {isEditing ? (
+              <div className="space-y-1">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block ml-1">
+                  Sale Date
+                </label>
+                <div className="flex items-center bg-white border border-slate-200 rounded-2xl p-1 focus-within:ring-4 focus-within:ring-violet-500/10 focus-within:border-violet-300 transition-all shadow-sm">
+                  <input
+                    type="date"
+                    value={editDate}
+                    max={karachiTodayKey()}
+                    onChange={(e) => setEditDate(e.target.value)}
+                    className="flex-1 bg-transparent border-0 px-3 py-2 text-sm text-slate-700 font-bold focus:outline-none focus:ring-0 cursor-pointer outline-none w-full"
+                  />
+                </div>
+              </div>
+            ) : (
               <div className="space-y-1">
                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block ml-1">
                   Sale Date (Optional)
@@ -1266,6 +1685,50 @@ const NewSale: React.FC = () => {
             </div>
           )}
 
+          {/* Edit mode: which accounts the cash / online legs land in */}
+          {isEditing && currentLegs.cash > 0 && (
+            <div className="space-y-1">
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block ml-1">
+                Cash Account
+              </label>
+              <div className="flex items-center bg-white border border-slate-200 rounded-2xl p-1 focus-within:ring-4 focus-within:ring-violet-500/10 focus-within:border-violet-300 transition-all shadow-sm">
+                <select
+                  value={cashAccountId}
+                  onChange={(e) => { accountTouchedRef.current.cash = true; setCashAccountId(e.target.value); }}
+                  className="flex-1 bg-transparent border-0 px-3 py-2 text-sm text-slate-700 font-bold focus:outline-none focus:ring-0 cursor-pointer outline-none w-full"
+                >
+                  <option value="">Select cash account</option>
+                  {editAccountOptions.cash.map(account => (
+                    <option key={account.id} value={account.id}>
+                      {account.name}{isBankGroupAccount(account) ? ' (Askari share)' : ''}{financeAccessScope(account) === 'adminOnly' ? ' (Owner/Admin only)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+          {isEditing && currentLegs.online > 0 && (
+            <div className="space-y-1">
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block ml-1">
+                Online Account
+              </label>
+              <div className="flex items-center bg-white border border-slate-200 rounded-2xl p-1 focus-within:ring-4 focus-within:ring-violet-500/10 focus-within:border-violet-300 transition-all shadow-sm">
+                <select
+                  value={onlineAccountId}
+                  onChange={(e) => { accountTouchedRef.current.online = true; setOnlineAccountId(e.target.value); }}
+                  className="flex-1 bg-transparent border-0 px-3 py-2 text-sm text-slate-700 font-bold focus:outline-none focus:ring-0 cursor-pointer outline-none w-full"
+                >
+                  <option value="">Select online account</option>
+                  {editAccountOptions.online.map(account => (
+                    <option key={account.id} value={account.id}>
+                      {account.name}{isBankGroupAccount(account) ? ' (Askari share)' : ''}{financeAccessScope(account) === 'adminOnly' ? ' (Owner/Admin only)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
           {/* Totals */}
           <div className="pt-2 border-t border-slate-100">
             <div className="flex justify-between items-end">
@@ -1305,7 +1768,7 @@ const NewSale: React.FC = () => {
                 <h3 className="text-2xl font-bold text-slate-900 mb-3">{showRefillModal.product.name}</h3>
                 <div className="inline-flex items-center gap-2 px-5 py-2.5 bg-violet-50 rounded-full text-violet-600 font-bold text-sm uppercase tracking-widest shadow-sm">
                   <Droplets size={18} />
-                  {showRefillModal.product.stockQuantity}ml Available
+                  {effectiveStock(showRefillModal.product)}ml Available
                 </div>
                 {refillModalBottles && (
                   <div className="mt-4 grid grid-cols-4 gap-2">
@@ -1460,6 +1923,15 @@ const NewSale: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {isEditing && showEditConfirm && editSummary && (
+        <ConfirmEditSaleModal
+          receiptLabel={`#${String(editSale.id).slice(-6).toUpperCase()}`}
+          summary={editSummary}
+          busy={isProcessing}
+          onCancel={() => { if (!isProcessing) setShowEditConfirm(false); }}
+          onConfirm={() => { void submitEditSale(); }}
+        />
       )}
       {showAddCustomerModal && (
         <CustomerModal

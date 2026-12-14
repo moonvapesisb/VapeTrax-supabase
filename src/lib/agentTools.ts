@@ -28,6 +28,7 @@ import { deleteSaleWithReversal } from './salesReversal';
 import { db as dexieDb } from './db';
 import {
   FINANCE_ACCOUNT_TYPE_LABELS,
+  isBankGroupAccount,
   type FinanceAccountType,
   summarizeVisibleFinanceView,
 } from './financeAccounts';
@@ -1692,21 +1693,51 @@ export async function executeAgentTool(
           shopId: ctx.shopId,
           isAdmin: ctx.userRole === 'admin',
         });
-        const mappedAccounts = view.activeAccounts.map((a) => ({
-          id: a.id,
-          name:
-            a.ownerShopId !== ctx.shopId
-              ? `${a.name} (${view.shopLabelById.get(a.ownerShopId) ?? 'Shared'})`
-              : a.name,
-          category: FINANCE_ACCOUNT_TYPE_LABELS[a.type as FinanceAccountType] ?? a.type,
-          balance: a.balance,
-        }));
+        const bankGroup = view.combinedTotals.bankGroup;
+        const mappedAccounts = view.activeAccounts.map((a) => {
+          const isGroupTotal = Boolean(bankGroup?.isTotalHost &&
+            isBankGroupAccount(a) && a.ownerShopId === ctx.shopId);
+          return {
+            id: a.id,
+            name:
+              a.ownerShopId !== ctx.shopId
+                ? `${a.name} (${view.shopLabelById.get(a.ownerShopId) ?? 'Shared'})`
+                : a.name,
+            category: FINANCE_ACCOUNT_TYPE_LABELS[a.type as FinanceAccountType] ?? a.type,
+            balance: isGroupTotal && bankGroup ? bankGroup.total : a.balance,
+            ...(isBankGroupAccount(a) && a.ownerShopId === ctx.shopId
+              ? {
+                  askariShare: a.balance,
+                  ...(isGroupTotal && bankGroup
+                    ? {
+                        askariTotal: bankGroup.total,
+                        otherShopShare: bankGroup.otherShare,
+                        otherShopName: bankGroup.otherShopName,
+                      }
+                    : {}),
+                }
+              : {}),
+          };
+        });
+        // Non-host: never surface the host share amount; the combined
+        // total is the visible total only.
+        const combinedTotals = bankGroup && !bankGroup.isTotalHost
+          ? {
+              ...view.combinedTotals,
+              bankGroup: {
+                groupKey: bankGroup.groupKey,
+                ownShare: bankGroup.ownShare,
+                isTotalHost: false,
+                visibleTotalOnly: true,
+              },
+            }
+          : view.combinedTotals;
         return {
           ok: true,
           summary: `Loaded ${mappedAccounts.length} financial accounts (both-shops cash + online total: Rs ${view.combinedTotals.combinedTotal})`,
           data: {
             accounts: mappedAccounts,
-            combinedTotals: view.combinedTotals,
+            combinedTotals,
             mismatches: view.mismatches,
           },
           visualCard: {

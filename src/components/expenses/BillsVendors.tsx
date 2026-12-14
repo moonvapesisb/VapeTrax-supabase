@@ -8,7 +8,7 @@ import { db, type FinanceAccountRow } from '../../lib/db';
 import {
   fetchVendors, fetchBills, fetchRecurringBills, fetchBillPayments,
   fetchInventoryExpenseIds, createVendor, createBill,
-  payBill, createRecurringBill, generateDueBills, billBalance, isOverdue,
+  payBill, payBillViaLiability, createRecurringBill, generateDueBills, billBalance, isOverdue,
   deleteBill, deleteRecurringBill, setRecurringBillActive, deleteVendor,
   updateVendor, reverseBillPayment, fetchBillItems, updateBill,
   updateRecurringBill,
@@ -16,6 +16,8 @@ import {
   type BillPaymentRow,
 } from '../../lib/bills';
 import { karachiToday } from '../../lib/recurringSchedule';
+import { isBankGroupAccount } from '../../lib/financeAccounts';
+import { LiabilitySourceOptions, parseLiabilitySource, useLiabilitySources } from '../payables/LiabilitySourceSelect';
 
 const inputCls = 'w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/20';
 const labelCls = 'text-xs font-bold text-slate-400 uppercase tracking-widest ml-1';
@@ -754,13 +756,30 @@ const PayBillModal: React.FC<{
   const balance = billBalance(bill);
   const [amount, setAmount] = useState(String(balance));
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? '');
+  const [personName, setPersonName] = useState('');
+  const liabilitySources = useLiabilitySources(shopId, true);
+  const isLiability = accountId.includes(':');
   const [saving, setSaving] = useState(false);
+  const selectedAccount = accounts.find(a => a.id === accountId);
+  const available = Math.round(Number(selectedAccount?.balance) || 0);
+  const exceedsAvailable = !isLiability && (Number(amount) || 0) > available;
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (exceedsAvailable && selectedAccount) {
+      toast.error(`Insufficient balance in ${selectedAccount.name} (available: ${formatCurrency(available)}).`);
+      return;
+    }
     setSaving(true);
     try {
-      await payBill({ shopId, billId: bill.id, amount: Number(amount), accountId });
-      toast.success('Bill payment recorded'); onClose(); await reload();
+      if (isLiability) {
+        const source = parseLiabilitySource(accountId, personName);
+        if (!source.sourceId) { toast.error('Enter liability person name.'); return; }
+        await payBillViaLiability({ shopId, billId: bill.id, amount: Number(amount), source });
+        toast.success('Bill paid via liability — liability increased, no shop cash moved');
+      } else {
+        await payBill({ shopId, billId: bill.id, amount: Number(amount), accountId });
+        toast.success('Bill payment recorded');
+      } onClose(); await reload();
     } catch (err) { toast.error(friendlyError(err, 'Payment could not be recorded.')); }
     finally { setSaving(false); }
   };
@@ -773,9 +792,21 @@ const PayBillModal: React.FC<{
             onChange={e => setAmount(e.target.value)} className={inputCls} /></div>
         <div className="space-y-2"><label className={labelCls}>Paid From</label>
           <select required value={accountId} onChange={e => setAccountId(e.target.value)} className={inputCls}>
-            {accounts.map(a => <option key={a.id} value={a.id}>{a.name} (Avail: {formatCurrency(a.balance)})</option>)}
-          </select></div>
-        <button disabled={saving || !accountId} className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl uppercase tracking-widest text-xs disabled:opacity-50">
+            {accounts.map(a => <option key={a.id} value={a.id}>{a.name} ({isBankGroupAccount(a) ? 'Share avail' : 'Avail'}: {formatCurrency(a.balance)})</option>)}
+            <LiabilitySourceOptions options={liabilitySources} />
+          </select>
+          {accountId === 'person:new' && (
+            <input required placeholder="Person who paid / loan provider name" value={personName}
+              onChange={e => setPersonName(e.target.value)} className={`${inputCls} mt-2`} />
+          )}
+          {isLiability && <p className="text-xs text-slate-500">Partial payment allowed; mix cash + liability with separate payments. Vendor ledger records payment; selected liability increases.</p>}
+          {exceedsAvailable && selectedAccount && (
+            <p className="text-xs font-semibold text-rose-600">
+              Amount exceeds {selectedAccount.name} available balance ({formatCurrency(available)}).
+            </p>
+          )}
+        </div>
+        <button disabled={saving || !accountId || exceedsAvailable} className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl uppercase tracking-widest text-xs disabled:opacity-50">
           {saving ? 'Saving...' : 'Record Payment'}
         </button>
       </form>

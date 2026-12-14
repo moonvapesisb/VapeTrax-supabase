@@ -25,6 +25,7 @@ import {
   FINANCE_ACCOUNT_CLASS_LABELS,
   FINANCE_ACCOUNT_TYPE_LABELS,
   FINANCE_SHARE_SCOPE_LABELS,
+  isBankGroupAccount,
   isOverdrawn,
   summarizeVisibleFinanceView,
   type FinanceAccountType,
@@ -64,6 +65,8 @@ import { parseBottleSizeMl } from '../lib/bottles';
 import { useDashboardAggregations, useDateRangeRows, DateRangeQuery } from '../hooks/useDashboardAggregations';
 import { buildDashboardTrend, buildDashboardSaleDetails, computeDashboardFinanceTotals, computeDashboardPeriodMetrics, DASHBOARD_TREND_SERIES, type DashboardSaleDetail, type DashboardTrendSeries } from '../lib/dashboardTotals';
 import { fetchBills, billBalance, fetchInventoryExpenseIds } from '../lib/bills';
+import { computePayables, fetchPayablesData } from '../lib/payables';
+import { PayablesPanel } from '../components/payables/PayablesPanel';
 
 // Every row of the selected range is read page by page (the shop has more than 1000 sales).
 // saleDate is set on every sale; saleDateClient is Firestore JSON on old rows.
@@ -96,6 +99,7 @@ const Dashboard: React.FC = () => {
   const financeAccountsRaw = useLiveQuery(() => db.financeAccounts.toArray(), []);
   const financeTransactionsRaw = useLiveQuery(() => db.financeTransactions.toArray(), []);
   const queueOpsRaw = useLiveQuery(() => db.syncQueue.toArray(), []);
+  const linkedSummariesRaw = useLiveQuery(() => db.linkedShopSummaries.toArray(), []);
 
   const {
     mismatches: financeMismatches,
@@ -182,6 +186,16 @@ const Dashboard: React.FC = () => {
   const [inventoryExpenseIds, setInventoryExpenseIds] = React.useState<Set<string>>(new Set());
   const [vendorPayable, setVendorPayable] = React.useState<number | null>(null);
   const [vendorPayableError, setVendorPayableError] = React.useState('');
+  const [payablesData, setPayablesData] = React.useState<any>(null);
+  const [payablesError, setPayablesError] = React.useState('');
+  React.useEffect(() => {
+    if (!shopId || !isAdmin) { setPayablesData(null); return; }
+    let cancelled = false;
+    fetchPayablesData(shopId)
+      .then(data => { if (!cancelled) { setPayablesData(data); setPayablesError(''); } })
+      .catch(err => { if (!cancelled) setPayablesError(err?.message || 'Payables list could not load. Run Muse SQL 19.'); });
+    return () => { cancelled = true; };
+  }, [shopId, isAdmin]);
   React.useEffect(() => {
     if (!shopId) { setVendorPayable(null); setPeriodBills([]); return; }
     let cancelled = false;
@@ -266,10 +280,17 @@ const Dashboard: React.FC = () => {
     .reduce((acc, c) => acc + (Number(c.amount) || 0), 0);
   const periodExpenseTotal = metrics.totalExpense;
   const financeTotals = computeDashboardFinanceTotals(
-    financeAccountsRaw || [], [], shopId || '', isAdmin,
+    financeAccountsRaw || [], isAdmin ? (linkedSummariesRaw || []) : [], shopId || '', isAdmin,
   );
-  const ownOtherAccounts = accessibleBanksAll.filter(b => b.ownerShopId === shopId);
-  const ownOtherAccountsTotal = ownOtherAccounts.reduce((sum, b) => sum + (Number(b.balance) || 0), 0);
+  const bankGroup = financeTotals.bankGroup;
+  const bankGroupDerivationText = bankGroup
+    ? `Askari total ${formatCurrency(bankGroup.total)} = this shop share ${formatCurrency(bankGroup.ownShare)} + ${bankGroup.otherShopName} share ${formatCurrency(bankGroup.otherShare)}`
+    : null;
+  const ownOtherAccounts = accessibleBanksAll
+    .filter(b => b.ownerShopId === shopId)
+    .sort((a, b) => Number(isBankGroupAccount(b)) - Number(isBankGroupAccount(a)));
+  const ownOtherAccountsTotal = ownOtherAccounts.reduce((sum, b) => sum + (Number(b.balance) || 0), 0) +
+    (bankGroup?.otherShare ?? 0);
   const saleDetailsByBucket = buildDashboardSaleDetails(periodSales, activePeriod, products);
   const selectedBucket = trend.buckets.find(b => b.key === selectedBucketKey) || null;
   const selectedBucketSales = selectedBucket ? (saleDetailsByBucket.get(selectedBucket.key) || []) : [];
@@ -280,7 +301,18 @@ const Dashboard: React.FC = () => {
     (sum: number, c: any) => sum + Math.max(0, Number(c.creditBalance) || 0), 0,
   );
   const receivableTotal = financeTotals.receivableAccounts + customerReceivable;
-  const payableTotal = financeTotals.payableAccounts + (vendorPayable || 0);
+  const payables = computePayables({
+    bills: payablesData?.bills || periodBills,
+    financeAccounts: (financeAccountsRaw || []).filter((a: any) => a.ownerShopId === shopId),
+    openingEntries: payablesData?.openingEntries || [],
+    fundAdditions: payablesData?.fundAdditions || [],
+    liabilityPayments: payablesData?.liabilityPayments || [],
+    liabilityCharges: payablesData?.liabilityCharges || [],
+    chartOfAccounts: payablesData?.chartOfAccounts || [],
+    customers: customers || [],
+  });
+  const payableTotal = payablesData ? payables.total
+    : financeTotals.payableAccounts + (vendorPayable || 0);
   const trendTitle = activePeriod === 'daily'
     ? 'Sales & Customer Trend — Today by Hour (PKT)'
     : activePeriod === 'weekly'
@@ -416,10 +448,10 @@ const Dashboard: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             {[
               { title: 'Cash Total — This Shop', value: financeTotals.cash, detail: 'Own Cash-class accounts only', cls: 'border-l-emerald-500' },
-              { title: 'Online Total — This Shop', value: financeTotals.online, detail: 'Own Online-class accounts only, incl. Askari', cls: 'border-l-cyan-500' },
-              { title: 'Cash + Online — This Shop', value: financeTotals.cashOnline, detail: 'No other-shop or consolidated accounts', cls: 'border-l-violet-600' },
+              { title: 'Online Total — This Shop', value: financeTotals.online, detail: bankGroupDerivationText ? `Incl. ${bankGroupDerivationText}` : 'Own Online-class accounts only, incl. Askari share', cls: 'border-l-cyan-500' },
+              { title: 'Cash + Online — This Shop', value: financeTotals.cashOnline, detail: bankGroupDerivationText ? `Incl. ${bankGroupDerivationText}` : 'Own accounts only', cls: 'border-l-violet-600' },
               { title: 'Receivable Total — This Shop', value: receivableTotal, detail: `Inter-shop/other assets ${formatCurrency(financeTotals.receivableAccounts)} + customer credit ${formatCurrency(customerReceivable)}`, cls: 'border-l-amber-500' },
-              { title: 'Payable Total — This Shop', value: payableTotal, detail: `Inter-shop/current liabilities owed ${formatCurrency(financeTotals.payableAccounts)} + vendor open bills ${vendorPayable == null ? 'loading…' : formatCurrency(vendorPayable)}${vendorPayableError ? ` · bills error: ${vendorPayableError}` : ''}`, cls: 'border-l-rose-500' },
+              { title: 'Payable Total — This Shop', value: payableTotal, detail: `Vendor bills ${formatCurrency(payables.byKind.vendorBill)} · loans/people ${formatCurrency(payables.byKind.openingEntry + payables.byKind.coaAccount + payables.byKind.person + payables.byKind.fundAddition)} · inter-shop/current ${formatCurrency(payables.byKind.financeAccount)}${payablesError ? ` · ${payablesError}` : ''}`, cls: 'border-l-rose-500' },
             ].map(card => (
               <div key={card.title} className={cn('glass-card p-5 border-l-4', card.cls)}>
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{card.title}</p>
@@ -430,83 +462,17 @@ const Dashboard: React.FC = () => {
           </div>
         )}
 
-        <div className={cn("grid grid-cols-1 gap-4", isAdmin ? "md:grid-cols-2 lg:grid-cols-4" : "max-w-sm")}>
-          {ownCashAccount && (
-            <div className="glass-card p-5 border-l-4 border-l-emerald-500">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{ownCashAccount.name}</p>
-                {isOverdrawn(ownCashAccount) && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-100 text-rose-700">
-                    Overdrawn
-                  </span>
-                )}
-              </div>
-              <p className={cn("text-2xl font-black mt-1", isOverdrawn(ownCashAccount) ? "text-rose-600" : "text-slate-900")}>
-                {formatCurrency(ownCashAccount.balance)}
-              </p>
-              <p className="text-[11px] text-slate-500 mt-2">{FINANCE_ACCOUNT_TYPE_LABELS[ownCashAccount.type as FinanceAccountType] ?? 'Shop Cash'}</p>
-            </div>
-          )}
-
-          {isAdmin && ownPrimaryAccount && (
-            <div className="glass-card p-5 border-l-4 border-l-cyan-500">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{ownPrimaryAccount.name}</p>
-                {isOverdrawn(ownPrimaryAccount) && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-100 text-rose-700">
-                    Overdrawn
-                  </span>
-                )}
-              </div>
-              <p className={cn("text-2xl font-black mt-1", isOverdrawn(ownPrimaryAccount) ? "text-rose-600" : "text-slate-900")}>
-                {formatCurrency(ownPrimaryAccount.balance)}
-              </p>
-              <p className="text-[11px] text-slate-500 mt-2">
-                {ownPrimaryAccount.bankName || 'Primary Online Account'}
-              </p>
-            </div>
-          )}
-
-          {isAdmin && (
-            <div className="glass-card p-5 border-l-4 border-l-amber-500">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Other Cash / Online Accounts — This Shop ({ownOtherAccounts.length})
-                </p>
-                {ownOtherAccounts.some((b) => isOverdrawn(b)) && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-100 text-rose-700">
-                    Overdrawn
-                  </span>
-                )}
-              </div>
-              <p className={cn(
-                "text-2xl font-black mt-1",
-                ownOtherAccountsTotal < 0 ? "text-rose-600" : "text-slate-900",
-              )}>
-                {formatCurrency(ownOtherAccountsTotal)}
-              </p>
-              <div className="text-[11px] text-slate-500 mt-2 space-y-1">
-                {ownOtherAccounts.length ? (
-                  ownOtherAccounts.slice(0, 3).map((b) => (
-                    <div key={b.id} className="flex items-center justify-between gap-2 truncate">
-                      <span className="truncate">
-                        {b.name} · {FINANCE_ACCOUNT_CLASS_LABELS[financeAccountClass(b)]}
-                        {' '}· {FINANCE_SHARE_SCOPE_LABELS[financeShareScope(b)]}
-                        {b.accessScope === 'adminOnly' ? ' · Owner/Admin only' : ''}
-                      </span>
-                      <span className={cn("font-semibold shrink-0", isOverdrawn(b) && "text-rose-600")}>
-                        {formatCurrency(b.balance)}
-                      </span>
-                    </div>
-                  ))
-                ) : (
-                  <p>No other cash/online accounts</p>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
+        {!isAdmin && ownCashAccount && (
+          <div className="max-w-sm glass-card p-5 border-l-4 border-l-emerald-500">
+            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{ownCashAccount.name}</p>
+            <p className="text-2xl font-black mt-1 text-slate-900">{formatCurrency(ownCashAccount.balance)}</p>
+            <p className="text-[11px] text-slate-500 mt-2">Shop Cash register only</p>
+          </div>
+        )}
+        {isAdmin && (
+          <PayablesPanel items={payables.items} total={payableTotal}
+            error={payablesError || vendorPayableError} payHref="/cash" />
+        )}
       </div>
 
       {/* KPI Section */}

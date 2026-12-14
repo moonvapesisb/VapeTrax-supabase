@@ -24,6 +24,7 @@ import { DeadLevelReport } from '../components/reports/DeadLevelReport';
 import { CustomerLedger } from '../components/reports/CustomerLedger';
 import { ProfitLossReport } from '../components/reports/ProfitLossReport';
 import { ProductDetailReport, type ProductSummaryExportRow } from '../components/reports/ProductDetailReport';
+import { BalanceSheetReport, ChartOfAccountsReport } from '../components/reports/BalanceSheetReport';
 import { pakistanMonthRange, type ProfitLossStatementLine } from '../lib/profitLoss';
 
 // Reports read exactly the chosen dates, page by page, with no fixed window.
@@ -214,7 +215,7 @@ const DetailedReports: React.FC = () => {
         <div className="flex-1 space-y-3">
           <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Report Type</label>
           <div className="flex flex-wrap bg-slate-50 border border-slate-100 rounded-xl p-1">
-            {['profit & loss', 'product detail', 'sales', 'expenses', 'vendor ledger', 'customer ledger', 'stock / dead level'].map((type) => (
+            {['profit & loss', 'product detail', 'sales', 'expenses', 'vendor ledger', 'customer ledger', 'stock / dead level', ...(userRole === 'admin' ? ['balance sheet', 'chart of accounts'] : [])].map((type) => (
               <button
                 key={type}
                 onClick={() => setReportType(type)}
@@ -284,6 +285,8 @@ const DetailedReports: React.FC = () => {
         </div>
       </div>
 
+      {reportType === 'balance sheet' && userRole === 'admin' && <BalanceSheetReport />}
+      {reportType === 'chart of accounts' && userRole === 'admin' && <ChartOfAccountsReport />}
       {reportType === 'vendor ledger' && <VendorLedger shopId={shopId} />}
       {reportType === 'stock / dead level' && <DeadLevelReport shopId={shopId} isAdmin={userRole === 'admin'} />}
       {reportType === 'customer ledger' && <CustomerLedger shopId={shopId} isAdmin={userRole === 'admin'} />}
@@ -312,7 +315,7 @@ const DetailedReports: React.FC = () => {
         />
       )}
 
-      {!['vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && !hasSearched && (
+      {!['vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts'].includes(reportType) && !hasSearched && (
         <div className="glass-card p-16 text-center">
           <div className="w-16 h-16 rounded-full bg-violet-50 flex items-center justify-center mx-auto mb-4">
             <Search className="text-violet-300" size={32} />
@@ -321,7 +324,7 @@ const DetailedReports: React.FC = () => {
         </div>
       )}
 
-      {!['vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && hasSearched && loadError && (
+      {!['vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts'].includes(reportType) && hasSearched && loadError && (
         <div role="alert" className="glass-card p-6 border-l-4 border-l-red-500">
           <p className="text-sm font-bold text-red-600">The report could not be loaded completely, so it is not shown.</p>
           <p className="text-xs text-slate-500 mt-1">{loadError.message} Click Generate to try again.</p>
@@ -329,7 +332,7 @@ const DetailedReports: React.FC = () => {
       )}
 
       {/* Report Summary Cards */}
-      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && (
+      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts'].includes(reportType) && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="glass-card p-6">
             <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Total Entries</p>
@@ -351,7 +354,7 @@ const DetailedReports: React.FC = () => {
       )}
 
       {/* Report Table */}
-      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level'].includes(reportType) && (
+      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts'].includes(reportType) && (
         <div className="glass-card overflow-hidden">
           <div className="px-8 py-6 border-b border-slate-100 flex items-center justify-between">
             <h3 className="text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2">

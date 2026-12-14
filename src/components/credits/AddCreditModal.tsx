@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, ArrowDownRight, ArrowUpRight, Banknote, CreditCard } from 'lucide-react';
+import { X, ArrowDownRight, ArrowUpRight, Banknote, CreditCard, Eraser, Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -12,6 +12,11 @@ import { friendlyError, isNetworkError } from '../../lib/errors';
 import { addToCustomerBalance, readServerCustomer, settleAmountFor, type ServerCustomer } from '../../lib/customerBalance';
 import type { Customer } from '../../lib/db';
 import { recordCreditPayment, type ActorMeta } from '../../lib/financeAccounts';
+import {
+  createCreditWaiver, updateCreditWaiver, reverseCreditWaiver,
+  deleteCreditWaiver, fetchCreditWaivers, validateCreditWaiver,
+  type CreditWaiver,
+} from '../../lib/creditWaivers';
 
 interface AddCreditModalProps {
   customers: Customer[];
@@ -22,8 +27,15 @@ interface AddCreditModalProps {
 const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, initialCustomerId }) => {
   const { shopId, currentUser, userRole } = useAuth();
 
-  // Tab state: 'taken' means receive payment, 'given' means add credit
+  const isAdmin = userRole === 'admin';
+  // Tab state: 'taken' receive payment, 'given' add credit,
+  // 'waiver' admin-only non-cash write-off (Muse SQL 18).
   const [activeTab, setActiveTab] = useState<CreditTransactionType>('taken');
+  const [waiverDate, setWaiverDate] = useState(() =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date()));
+  const [waivers, setWaivers] = useState<CreditWaiver[]>([]);
+  const [editingWaiver, setEditingWaiver] = useState<CreditWaiver | null>(null);
+  const [waiverError, setWaiverError] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'online'>('cash');
 
   const [formData, setFormData] = useState({
@@ -52,7 +64,9 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
     () =>
       transactionType === 'given'
         ? 'Increases customer credit balance.'
-        : 'Decreases customer credit balance and records receipt in finance ledger.',
+        : transactionType === 'waiver'
+          ? 'Non-cash write-off: reduces credit balance only. No cash, online or Askari account changes.'
+          : 'Decreases customer credit balance and records receipt in finance ledger.',
     [transactionType]
   );
 
@@ -62,6 +76,22 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
   const settleAmount = selectedCustomer ? settleAmountFor(selectedCustomer.creditBalance, transactionType) : null;
   const wholeSettleAmount = settleAmount !== null ? Math.round(settleAmount) : null;
   const isOfflineCreditPayment = activeTab === 'taken' && formData.creditType === 'customer';
+  const isWaiver = activeTab === 'waiver';
+
+  const loadWaivers = async () => {
+    if (!shopId || !isAdmin || !formData.customerId) { setWaivers([]); return; }
+    try {
+      setWaivers(await fetchCreditWaivers(shopId, formData.customerId));
+      setWaiverError(null);
+    } catch {
+      setWaivers([]);
+      setWaiverError('Credit waivers could not be loaded. Muse SQL 18 may not be run yet.');
+    }
+  };
+  useEffect(() => {
+    if (isWaiver) void loadWaivers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isWaiver, shopId, formData.customerId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,6 +115,54 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
       return;
     }
     const word = transactionType === 'taken' ? 'payment' : 'credit';
+
+    if (isWaiver) {
+      if (!isAdmin) { toast.error('Only admin can waive credit.'); return; }
+      if (!isCustomer || !customerId || !selectedCustomer) {
+        toast.error('Please select a customer'); return;
+      }
+      const invalid = validateCreditWaiver({
+        amount: normalizedAmount,
+        reason: formData.description,
+        customerBalance: Number(selectedCustomer.creditBalance) || 0,
+        editingAmount: editingWaiver?.status === 'posted' ? Number(editingWaiver.amount) : 0,
+      });
+      if (invalid) { toast.error(invalid); return; }
+      const balanceBefore = Number(selectedCustomer.creditBalance) || 0;
+      const balanceAfter = Math.round(
+        (balanceBefore + (editingWaiver?.status === 'posted' ? Number(editingWaiver.amount) : 0)
+          - normalizedAmount) * 100) / 100;
+      if (!window.confirm(
+        `${editingWaiver ? 'Edit waiver' : 'Waive'} ${formatCurrency(normalizedAmount)} for ${selectedCustomer.name}?\n`
+        + `Credit balance: ${formatCurrency(balanceBefore)} -> ${formatCurrency(balanceAfter)}\n`
+        + 'Non-cash write-off: NO cash, online, Askari or any finance account will change. '
+        + 'A Credit Waiver expense will be recorded for Profit & Loss.')) return;
+      setSaving(true);
+      try {
+        const occurredAt = new Date(`${waiverDate}T12:00:00+05:00`).toISOString();
+        const result = editingWaiver
+          ? await updateCreditWaiver({
+              id: editingWaiver.id, shopId, amount: normalizedAmount,
+              reason: formData.description, occurredAt,
+            })
+          : await createCreditWaiver({
+              id: entryIdRef.current, shopId, customerId,
+              amount: normalizedAmount, reason: formData.description, occurredAt,
+            });
+        entryIdRef.current = crypto.randomUUID();
+        notifyTableChanged('credits');
+        notifyTableChanged('customers');
+        notifyTableChanged('expenses');
+        toast.success(
+          `Credit waived. ${selectedCustomer.name} balance is now ${formatCurrency(result.customerBalance)}. No cash/account changed.`);
+        onClose();
+      } catch (error: unknown) {
+        toast.error(friendlyError(error, 'The waiver could not be saved. Please try again.'));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
 
     setSaving(true);
     let entrySaved = false;
@@ -212,9 +290,34 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
     }
   };
 
+  const waiverAction = async (w: CreditWaiver, action: 'reverse' | 'delete') => {
+    if (!shopId || saving) return;
+    const verb = action === 'reverse' ? 'Reverse' : 'Delete';
+    if (!window.confirm(
+      `${verb} this ${formatCurrency(Number(w.amount))} waiver? The customer balance will increase back. `
+      + 'No cash, online, Askari or any finance account will change.')) return;
+    setSaving(true);
+    try {
+      const reason = action === 'reverse' ? 'Waiver reversed by admin' : 'Waiver deleted by admin';
+      const result = action === 'reverse'
+        ? await reverseCreditWaiver(w.id, shopId, reason)
+        : await deleteCreditWaiver(w.id, shopId, reason);
+      notifyTableChanged('credits');
+      notifyTableChanged('customers');
+      notifyTableChanged('expenses');
+      toast.success(`Waiver ${action === 'reverse' ? 'reversed' : 'deleted'}. Balance is now ${formatCurrency(result.customerBalance)}. No cash/account changed.`);
+      setEditingWaiver(null);
+      await loadWaivers();
+    } catch (error: unknown) {
+      toast.error(friendlyError(error, `The waiver could not be ${action === 'reverse' ? 'reversed' : 'deleted'}.`));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
-      <div className="bg-white rounded-[32px] w-full max-w-md shadow-2xl animate-in zoom-in duration-300 overflow-hidden border border-slate-200">
+      <div className="bg-white rounded-[32px] w-full max-w-md shadow-2xl animate-in zoom-in duration-300 overflow-y-auto max-h-[92vh] border border-slate-200">
         <div className="p-6 border-b border-slate-100 flex items-center justify-between">
           <h2 className="text-2xl font-black text-slate-900 tracking-tight">Manage Credit</h2>
           <button onClick={onClose} className="p-2 hover:bg-slate-100 rounded-2xl text-slate-400 transition-colors">
@@ -250,9 +353,25 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
             <ArrowUpRight size={24} className={activeTab === 'given' ? "text-orange-500 mb-1" : "text-slate-400 mb-1"} />
             Add Credit
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('waiver')}
+              className={cn(
+                "flex-1 flex flex-col items-center justify-center py-4 rounded-2xl transition-all font-bold border-2",
+                activeTab === 'waiver'
+                  ? "bg-violet-50 border-violet-500 text-violet-700 shadow-sm"
+                  : "bg-white border-transparent text-slate-500 hover:bg-slate-100"
+              )}
+            >
+              <Eraser size={24} className={activeTab === 'waiver' ? "text-violet-500 mb-1" : "text-slate-400 mb-1"} />
+              Waive / Write-off
+            </button>
+          )}
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-6">
+          {!isWaiver && (
           <div className="space-y-2">
             <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Credit Type</label>
             <select
@@ -264,8 +383,9 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
               <option value="others">Others</option>
             </select>
           </div>
+          )}
 
-          {formData.creditType === 'customer' && (
+          {(formData.creditType === 'customer' || isWaiver) && (
             <div className="space-y-2">
               <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Select Customer</label>
               <select
@@ -277,14 +397,14 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
                 <option value="">Choose a customer...</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {c.name}{isWaiver ? ` — balance ${formatCurrency(Number(c.creditBalance) || 0)}` : ''}
                   </option>
                 ))}
               </select>
             </div>
           )}
 
-          {formData.creditType === 'others' && (
+          {!isWaiver && formData.creditType === 'others' && (
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Entity Name</label>
@@ -327,11 +447,24 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
             </div>
             <p className={cn(
               "text-xs font-bold mt-2",
-              activeTab === 'taken' ? "text-emerald-600" : "text-orange-600"
+              activeTab === 'taken' ? "text-emerald-600"
+                : activeTab === 'waiver' ? "text-violet-600" : "text-orange-600"
             )}>
               {transactionHint}
             </p>
-            {wholeSettleAmount !== null && wholeSettleAmount > 0 && (
+            {isWaiver && selectedCustomer && (
+              <p className="text-xs font-bold text-slate-600 mt-1">
+                Balance {formatCurrency(Number(selectedCustomer.creditBalance) || 0)}
+                {Number(formData.amount) > 0 && (
+                  <> {'->'} {formatCurrency(Math.round(
+                    ((Number(selectedCustomer.creditBalance) || 0)
+                      + (editingWaiver?.status === 'posted' ? Number(editingWaiver.amount) : 0)
+                      - Number(formData.amount)) * 100) / 100)}</>
+                )}
+                {' '}· no cash/account effect
+              </p>
+            )}
+            {!isWaiver && wholeSettleAmount !== null && wholeSettleAmount > 0 && (
               <button
                 type="button"
                 onClick={() => setFormData({ ...formData, amount: wholeSettleAmount })}
@@ -376,28 +509,104 @@ const AddCreditModal: React.FC<AddCreditModalProps> = ({ customers, onClose, ini
             </div>
           )}
 
+          {isWaiver && (
+            <div className="space-y-2">
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Waiver Date</label>
+              <input
+                required
+                type="date"
+                value={waiverDate}
+                onChange={(e) => setWaiverDate(e.target.value)}
+                className="w-full px-4 py-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-slate-900 font-bold focus:outline-none focus:ring-4 focus:ring-violet-500/10 focus:border-violet-300 transition-all"
+              />
+            </div>
+          )}
+
           <div className="space-y-2">
-            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Description</label>
+            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{isWaiver ? 'Reason (required)' : 'Description'}</label>
             <textarea
               value={formData.description}
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
               className="w-full px-4 py-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-slate-900 font-medium focus:outline-none focus:ring-4 focus:ring-violet-500/10 focus:border-violet-300 transition-all h-24 resize-none"
-              placeholder="Reason for transaction..."
+              placeholder={isWaiver
+                ? 'e.g. November allowance charge waived — policy starts December 2026'
+                : 'Reason for transaction...'}
             />
           </div>
+
+          {isWaiver && (
+            <div className="space-y-2">
+              <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                Waiver History{selectedCustomer ? ` — ${selectedCustomer.name}` : ''}
+              </p>
+              {waiverError && <p className="text-xs font-bold text-amber-600">{waiverError}</p>}
+              {!waiverError && waivers.length === 0 && (
+                <p className="text-xs text-slate-400">No waivers for this customer yet.</p>
+              )}
+              {waivers.map((w) => (
+                <div key={w.id} className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-2xl px-3 py-2">
+                  <div className="text-xs">
+                    <span className="font-black text-slate-800">{formatCurrency(Number(w.amount))}</span>
+                    <span className={cn('ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase',
+                      w.status === 'posted' ? 'bg-violet-100 text-violet-700' : 'bg-slate-200 text-slate-500')}>
+                      {w.status}
+                    </span>
+                    <span className="block text-slate-500">
+                      {new Date(w.occurredAt).toLocaleDateString('en-GB')} · {w.reason}
+                    </span>
+                  </div>
+                  <div className="flex gap-1 shrink-0">
+                    {w.status === 'posted' && (
+                      <>
+                        <button type="button" title="Edit waiver" disabled={saving}
+                          onClick={() => {
+                            setEditingWaiver(w);
+                            setFormData({ ...formData, amount: Number(w.amount), description: w.reason });
+                            setWaiverDate(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' })
+                              .format(new Date(w.occurredAt)));
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-violet-600 hover:bg-violet-50 rounded-lg disabled:opacity-40">
+                          <Pencil size={15} />
+                        </button>
+                        <button type="button" title="Reverse waiver (balance restored, no account effect)" disabled={saving}
+                          onClick={() => void waiverAction(w, 'reverse')}
+                          className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg disabled:opacity-40">
+                          <RotateCcw size={15} />
+                        </button>
+                      </>
+                    )}
+                    <button type="button" title="Delete waiver (balance restored if posted, no account effect)" disabled={saving}
+                      onClick={() => void waiverAction(w, 'delete')}
+                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg disabled:opacity-40">
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {editingWaiver && (
+                <button type="button"
+                  onClick={() => { setEditingWaiver(null); setFormData({ ...formData, amount: '', description: '' }); }}
+                  className="text-xs font-bold text-violet-600 underline underline-offset-2">
+                  Cancel editing waiver
+                </button>
+              )}
+            </div>
+          )}
 
           <button
             type="submit"
             disabled={saving || !shopId}
             className={cn(
               "w-full py-4 px-4 text-white font-black rounded-2xl shadow-lg transition-all active:scale-95 uppercase tracking-wider text-sm",
-              activeTab === 'taken' 
-                ? "bg-emerald-500 hover:bg-emerald-600 shadow-emerald-500/20" 
-                : "bg-orange-500 hover:bg-orange-600 shadow-orange-500/20",
+              activeTab === 'taken'
+                ? "bg-emerald-500 hover:bg-emerald-600 shadow-emerald-500/20"
+                : activeTab === 'waiver'
+                  ? "bg-violet-600 hover:bg-violet-700 shadow-violet-600/20"
+                  : "bg-orange-500 hover:bg-orange-600 shadow-orange-500/20",
               (saving || !shopId) && "opacity-50 cursor-not-allowed"
             )}
           >
-            {saving ? 'Processing...' : (activeTab === 'taken' ? 'Confirm Payment' : 'Confirm Credit')}
+            {saving ? 'Processing...' : activeTab === 'taken' ? 'Confirm Payment' : activeTab === 'waiver' ? (editingWaiver ? 'Save Waiver Edit' : 'Confirm Waiver — No Account Effect') : 'Confirm Credit'}
           </button>
         </form>
       </div>

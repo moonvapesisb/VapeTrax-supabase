@@ -16,6 +16,9 @@ const TABLES = [
   'products', 'bottles', 'customers', 'sales', 'expenses', 'personal_expenses',
   'credits', 'inventory_logs', 'settings', 'finance_accounts',
   'finance_transactions', 'daily_summaries', 'suppliers', 'purchases',
+  'credit_waivers', 'balance_sheet_partners',
+  'balance_sheet_opening_entries', 'chart_of_accounts', 'coa_mappings',
+  'liability_payments', 'liability_charges',
 ];
 
 function tokenOk(given: string, expected: string): boolean {

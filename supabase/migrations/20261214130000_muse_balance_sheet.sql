@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 19: Balance Sheet + COA + payables/liability payments/charges
--- Status: Not run yet.
+-- Status: Applied live 14 Dec 2026.
 -- =====================================================================
 -- Balance Sheet (user, 14 Dec 2026), after Muse SQL 16/17/18.
 -- Admin-only Detailed Reports Balance Sheet + Opening Balance setup.

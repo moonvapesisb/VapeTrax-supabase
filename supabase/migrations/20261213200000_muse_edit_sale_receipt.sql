@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 16: Edit sale receipt (admin-only atomic server command)
--- Status: Not run yet.
+-- Status: Applied live 14 Dec 2026.
 -- =====================================================================
 -- Edit Sale Receipt (user, 13 Dec 2026): admin-only FULL edit of a sale
 -- receipt (items, quantities, prices, payment, customer, date and the

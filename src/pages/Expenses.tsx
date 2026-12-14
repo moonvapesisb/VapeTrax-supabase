@@ -13,6 +13,7 @@ import {
   Building2,
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { useSearchParams } from 'react-router-dom';
 import { formatCurrency, cn } from '../lib/utils';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
 import { useAuth } from '../contexts/AuthContext';
@@ -28,17 +29,20 @@ import { syncFinanceFromCloud } from '../lib/sync';
 import { BillsPanel, VendorsPanel, useBillsData } from '../components/expenses/BillsVendors';
 import {
   recordPaidInventoryExpense, deleteExpenseOnline, fetchExpenseItems,
-  updatePaidInventoryExpense,
+  updatePaidInventoryExpense, createExpenseViaLiability,
+  recordInventoryExpenseViaLiability,
   type BillItemInput, type VendorRow,
 } from '../lib/bills';
 import {
   canPayFromFinanceAccount,
+  isBankGroupAccount,
   canSeeFinanceAccount,
   deleteExpenseWithAccount,
   recordExpenseWithAccount,
   updateExpenseWithAccount,
   type ActorMeta,
 } from '../lib/financeAccounts';
+import { LiabilitySourceOptions, parseLiabilitySource, useLiabilitySources } from '../components/payables/LiabilitySourceSelect';
 
 const MASS_DELETE_MESSAGE =
   `For safety, at most ${MAX_DELETE_AT_ONCE} expenses can be deleted at once. Nothing was deleted: select ${MAX_DELETE_AT_ONCE} or fewer and try again.`;
@@ -102,7 +106,17 @@ const Expenses: React.FC = () => {
   const [deleteTyped, setDeleteTyped] = useState('');
   const [deletePassword, setDeletePassword] = useState('');
   const [bulkDeleting, setBulkDeleting] = useState(false);
-  const [tab, setTab] = useState<'expenses' | 'bills' | 'vendors'>('expenses');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const tab: 'expenses' | 'bills' | 'vendors' =
+    tabParam === 'bills' || tabParam === 'vendors' ? tabParam : 'expenses';
+  const setTab = (next: 'expenses' | 'bills' | 'vendors') => {
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev);
+      params.set('tab', next);
+      return params;
+    });
+  };
   const billsData = useBillsData(shopId);
 
   const filteredExpenses = useMemo(() => {
@@ -380,10 +394,12 @@ const Expenses: React.FC = () => {
                     {expense.paidFromAccountId ? (
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
                         <Building2 size={12} className="text-slate-400" />
-                        {accountById.get(expense.paidFromAccountId)?.name ?? 'Account'}
+                        {accountById.get(expense.paidFromAccountId)?.name ?? (expense as any).liabilitySourceLabel ?? 'Account'}
                       </span>
                     ) : (
-                      expense.allowanceUsageId ? (
+                      expense.creditWaiverId ? (
+                        <span className="text-violet-600 font-bold">Non-cash (credit waiver)</span>
+                      ) : expense.allowanceUsageId ? (
                         <span className="text-violet-600 font-bold">Non-cash (allowance)</span>
                       ) : (
                         <span className="text-slate-400">Legacy (Unlinked)</span>
@@ -420,18 +436,22 @@ const Expenses: React.FC = () => {
                     {!isCashier && (
                       <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                         <button
-                          onClick={() => expense.allowanceUsageId
-                            ? toast.error('Employee Allowance expense: edit/delete the allowance usage entry (Customer Ledger) so stock, expense and payable reverse together.')
-                            : setEditingExpense(expense)}
+                          onClick={() => expense.creditWaiverId
+                            ? toast.error('Credit Waiver expense: edit/reverse/delete the waiver from Manage Credit > Waive / Write-off so the customer balance reverses with it. No cash/account is affected.')
+                            : expense.allowanceUsageId
+                              ? toast.error('Employee Allowance expense: edit/delete the allowance usage entry (Customer Ledger) so stock, expense and payable reverse together.')
+                              : setEditingExpense(expense)}
                           className="p-2 hover:bg-violet-50 rounded-lg text-slate-400 hover:text-violet-600 transition-all" 
                           title="Edit"
                         >
                           <Edit2 size={18} />
                         </button>
                         <button
-                          onClick={() => expense.allowanceUsageId
-                            ? toast.error('Employee Allowance expense: edit/delete the allowance usage entry (Customer Ledger) so stock, expense and payable reverse together.')
-                            : handleDelete(expense)}
+                          onClick={() => expense.creditWaiverId
+                            ? toast.error('Credit Waiver expense: edit/reverse/delete the waiver from Manage Credit > Waive / Write-off so the customer balance reverses with it. No cash/account is affected.')
+                            : expense.allowanceUsageId
+                              ? toast.error('Employee Allowance expense: edit/delete the allowance usage entry (Customer Ledger) so stock, expense and payable reverse together.')
+                              : handleDelete(expense)}
                           className="p-2 hover:bg-red-50 rounded-lg text-slate-400 hover:text-red-600 transition-all" 
                           title="Delete"
                         >
@@ -524,6 +544,9 @@ const AddExpenseModal: React.FC<{
       : new Date().toISOString().split('T')[0],
   });
   const [saving, setSaving] = useState(false);
+  const [personName, setPersonName] = useState('');
+  const liabilitySources = useLiabilitySources(shopId, !isCashier);
+  const isLiabilityPaidFrom = formData.accountId.includes(':');
   // One-step paid inventory purchase; editing an inventory purchase
   // stays in inventory mode and adjusts stock on the server.
   const [mode, setMode] = useState<'simple' | 'inventory'>(
@@ -588,15 +611,15 @@ const AddExpenseModal: React.FC<{
         toast.error('Inventory total must be a whole number of rupees above 0.');
         return;
       }
-      if (!formData.accountId) {
-        toast.error('Please select a payment account.');
+      if (!formData.accountId && !isEditing) {
+        toast.error('Please select a payment account or liability.');
         return;
       }
-      if (isCashier && selectedAccount && selectedAccount.type !== 'shopCash') {
-        toast.error('Cashiers can only choose Shop Cash for expenses.');
+      if (isCashier && (isLiabilityPaidFrom || (selectedAccount && selectedAccount.type !== 'shopCash'))) {
+        toast.error('Cashiers can only choose Shop Cash; liability paid-from is admin only.');
         return;
       }
-      if (exceedsAvailable && selectedAccount) {
+      if (!isLiabilityPaidFrom && exceedsAvailable && selectedAccount) {
         toast.error(`Insufficient balance in ${selectedAccount.name} (available: ${formatCurrency(effectiveAvailable)}).`);
         return;
       }
@@ -621,7 +644,7 @@ const AddExpenseModal: React.FC<{
             category: formData.category,
             description: formData.description,
             expenseDate: new Date(formData.expenseDate).toISOString(),
-            accountId: formData.accountId,
+            accountId: isLiabilityPaidFrom ? '' : formData.accountId,
             items: itemPayload,
           });
           // Local Dexie row mirrors the server result; finance sync
@@ -632,7 +655,7 @@ const AddExpenseModal: React.FC<{
               `Inventory purchase from ${vendors.find(v => v.id === formData.vendorId)?.name ?? 'vendor'}`,
             amount: itemsTotal,
             expenseDate: new Date(formData.expenseDate).toISOString(),
-            paidFromAccountId: formData.accountId,
+            paidFromAccountId: isLiabilityPaidFrom ? null : (formData.accountId || null),
             vendorId: formData.vendorId,
             updatedAt: new Date().toISOString(),
           });
@@ -640,17 +663,28 @@ const AddExpenseModal: React.FC<{
           await onSaved?.();
           toast.success('Inventory purchase updated and stock adjusted');
         } else {
-          await recordPaidInventoryExpense({
-            shopId,
-            vendorId: formData.vendorId,
-            category: formData.category,
-            description: formData.description,
-            expenseDate: new Date(formData.expenseDate).toISOString(),
-            accountId: formData.accountId,
-            items: itemPayload,
-          });
+          if (isLiabilityPaidFrom) {
+            const source = parseLiabilitySource(formData.accountId, personName);
+            if (!source.sourceId) { toast.error('Enter liability person name.'); return; }
+            await recordInventoryExpenseViaLiability({
+              shopId, vendorId: formData.vendorId, category: formData.category,
+              description: formData.description,
+              expenseDate: new Date(formData.expenseDate).toISOString(),
+              items: itemPayload, source,
+            });
+          } else {
+            await recordPaidInventoryExpense({
+              shopId,
+              vendorId: formData.vendorId,
+              category: formData.category,
+              description: formData.description,
+              expenseDate: new Date(formData.expenseDate).toISOString(),
+              accountId: formData.accountId,
+              items: itemPayload,
+            });
+          }
           await syncFinanceFromCloud(shopId);
-          toast.success('Inventory purchase recorded and stock updated');
+          toast.success(isLiabilityPaidFrom ? 'Inventory purchase paid via liability — stock updated, no shop cash moved' : 'Inventory purchase recorded and stock updated');
         }
         onClose();
       } catch (error: unknown) {
@@ -671,14 +705,14 @@ const AddExpenseModal: React.FC<{
       return;
     }
     if (!isEditing && !formData.accountId) {
-      toast.error('Please select a payment account.');
+      toast.error('Please select a payment account or liability.');
       return;
     }
-    if (isCashier && selectedAccount && selectedAccount.type !== 'shopCash') {
-      toast.error('Cashiers can only choose Shop Cash for expenses.');
+    if (isCashier && (isLiabilityPaidFrom || (selectedAccount && selectedAccount.type !== 'shopCash'))) {
+      toast.error('Cashiers can only choose Shop Cash; liability paid-from is admin only.');
       return;
     }
-    if (exceedsAvailable && selectedAccount) {
+    if (!isLiabilityPaidFrom && exceedsAvailable && selectedAccount) {
       toast.error(`Insufficient balance in ${selectedAccount.name} (available: ${formatCurrency(effectiveAvailable)}).`);
       return;
     }
@@ -706,6 +740,16 @@ const AddExpenseModal: React.FC<{
           existingExpense: expense,
         });
         toast.success('Expense updated successfully');
+      } else if (isLiabilityPaidFrom) {
+        const source = parseLiabilitySource(formData.accountId, personName);
+        if (!source.sourceId) { toast.error('Enter liability person name.'); return; }
+        await createExpenseViaLiability({
+          shopId, category: formData.category, description: formData.description,
+          amount, expenseDate: expenseDateIso,
+          vendorId: formData.vendorId || null, source,
+        });
+        await syncFinanceFromCloud(shopId);
+        toast.success('Expense paid via liability — liability increased, no shop cash moved');
       } else {
         await recordExpenseWithAccount({
           shopId,
@@ -773,7 +817,7 @@ const AddExpenseModal: React.FC<{
               )}
             >
               {isEditing && expense?.paidFromAccountId == null && (
-                <option value="">Legacy (Unlinked — no ledger entry)</option>
+                <option value="">Keep liability / non-cash paid-from (no shop cash)</option>
               )}
               {isEditing && expense?.paidFromAccountId &&
                 !accounts.some((acc) => acc.id === expense.paidFromAccountId) && (
@@ -781,6 +825,7 @@ const AddExpenseModal: React.FC<{
                     Historical account (not Cash/Online — choose Cash/Online to change amount/account)
                   </option>
                 )}
+              {!isCashier && <LiabilitySourceOptions options={liabilitySources} />}
               {accounts.map((acc) => {
                 const avail =
                   Math.round(Number(acc.balance) || 0) +
@@ -788,11 +833,21 @@ const AddExpenseModal: React.FC<{
                 const sharedTag = acc.ownerShopId !== shopId ? ' · Shared' : '';
                 return (
                   <option key={acc.id} value={acc.id}>
-                    {acc.name}{sharedTag} (Avail: {formatCurrency(avail)})
+                    {acc.name}{sharedTag} ({isBankGroupAccount(acc) ? 'Share avail' : 'Avail'}: {formatCurrency(avail)})
                   </option>
                 );
               })}
             </select>
+            {formData.accountId === 'person:new' && (
+              <input required placeholder="Person who paid / loan provider name" value={personName}
+                onChange={(e) => setPersonName(e.target.value)}
+                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm" />
+            )}
+            {isLiabilityPaidFrom && (
+              <p className="text-[11px] font-medium text-slate-500 ml-1">
+                Someone else pays: expense/bill marked paid, selected liability increases, Shop Cash/Online/Askari unchanged.
+              </p>
+            )}
             {isCashier && (
               <p className="text-[11px] font-medium text-slate-500 ml-1">
                 Cashiers can only record expenses from Shop Cash.

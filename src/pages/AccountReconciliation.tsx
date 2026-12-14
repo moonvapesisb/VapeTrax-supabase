@@ -7,7 +7,9 @@ import toast from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
 import { formatCurrency, cn } from '../lib/utils';
 import { friendlyError } from '../lib/errors';
-import { financeAccessScope, redactAdminOnlyAccountText } from '../lib/financeAccounts';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from '../lib/db';
+import { financeAccessScope, isBankGroupAccount, redactAdminOnlyAccountText } from '../lib/financeAccounts';
 import {
   DENOMINATIONS, approveCashReconciliation, cashDifference,
   createCustomerCashExchange, deleteCashReconciliation,
@@ -47,6 +49,7 @@ export const AccountReconciliation: React.FC = () => {
   const [cashAccounts, setCashAccounts] = useState<ReconAccount[]>([]);
   const [onlineAccounts, setOnlineAccounts] = useState<ReconAccount[]>([]);
   const [history, setHistory] = useState<CashReconciliation[]>([]);
+  const linkedSummariesRaw = useLiveQuery(() => db.linkedShopSummaries.toArray(), []);
   const [exchanges, setExchanges] = useState<CustomerCashExchange[]>([]);
 
   // Cash reconciliation form
@@ -177,6 +180,30 @@ export const AccountReconciliation: React.FC = () => {
   const fee = exchangeFee(direction, cashAmt, onlineAmt);
   const exCashAccount = cashAccounts.find(a => a.id === exCashAccountId);
   const exOnlineAccount = onlineAccounts.find(a => a.id === exOnlineAccountId);
+  // Bank-group derivation for the total host, from the linked summary.
+  // Selectors always keep the own-share balance; only the online section
+  // card additionally shows the Askari total with its derivation.
+  const bankGroupDerivation = (() => {
+    if (!isAdmin || !shopId) return null;
+    const own = onlineAccounts.find(a => isBankGroupAccount(a) &&
+      a.ownerShopId === shopId && String(a.bankGroupTotalShopId || '') === shopId);
+    if (!own) return null;
+    for (const branch of linkedSummariesRaw || []) {
+      if (branch.shopId === shopId) continue;
+      const other = (branch.accounts ?? []).find(a => isBankGroupAccount(a) &&
+        String(a.bankGroupKey) === String(own.bankGroupKey) &&
+        String(a.bankGroupTotalShopId || '') === shopId);
+      if (other) {
+        return {
+          accountId: own.id, ownShare: Math.round(Number(own.balance) || 0),
+          otherShare: Math.round(Number(other.balance) || 0),
+          total: Math.round(Number(own.balance) || 0) + Math.round(Number(other.balance) || 0),
+          otherShopName: branch.shopName, fetchedAt: branch.fetchedAt,
+        };
+      }
+    }
+    return null;
+  })();
 
   const submitExchange = async () => {
     if (!shopId || busy) return;
@@ -477,7 +504,7 @@ export const AccountReconciliation: React.FC = () => {
                   onChange={e => setExOnlineAccountId(e.target.value)}>
                   {onlineAccounts.map(a => (
                     <option key={a.id} value={a.id}>
-                      {a.name} — {rs(a.balance)}{a.isOwnShop ? '' : ' (shared, other shop)'}{financeAccessScope({ type: a.type, name: a.name, bankName: a.bankName, accessScope: a.accessScope }) === 'adminOnly' ? ' · Owner/Admin only' : ''}
+                      {a.name} — {isBankGroupAccount(a) ? 'share ' : ''}{rs(a.balance)}{a.isOwnShop ? '' : ' (shared, other shop)'}{financeAccessScope({ type: a.type, name: a.name, bankName: a.bankName, accessScope: a.accessScope, bankGroupKey: a.bankGroupKey }) === 'adminOnly' ? ' · Owner/Admin only' : ''}
                     </option>
                   ))}
                 </select>
@@ -696,19 +723,34 @@ export const AccountReconciliation: React.FC = () => {
               (account class: Online).
             </p>)}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {onlineAccounts.map(a => (
+            {onlineAccounts.map(a => {
+              const derivation = bankGroupDerivation?.accountId === a.id
+                ? bankGroupDerivation : null;
+              return (
               <div key={a.id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4">
                 <p className="font-bold text-slate-800">{a.name}</p>
-                <p className="text-2xl font-extrabold text-slate-900 tabular-nums">{rs(a.balance)}</p>
+                <p className="text-2xl font-extrabold text-slate-900 tabular-nums">
+                  {rs(derivation ? derivation.total : a.balance)}
+                </p>
+                {derivation ? (
+                  <p className="text-xs font-semibold text-teal-700">
+                    Askari total {rs(derivation.total)} = this shop share {rs(derivation.ownShare)} + {derivation.otherShopName} share {rs(derivation.otherShare)}
+                    {' '}(other share as of {new Date(derivation.fetchedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}).
+                    Exchange uses this shop share only.
+                  </p>
+                ) : isBankGroupAccount(a) ? (
+                  <p className="text-xs text-slate-500">This shop Askari share only.</p>
+                ) : null}
                 <p className="text-xs text-slate-500">
-                  {financeAccessScope({ type: a.type, name: a.name, bankName: a.bankName, accessScope: a.accessScope }) === 'adminOnly' ? 'Owner/Admin only · ' : ''}
+                  {financeAccessScope({ type: a.type, name: a.name, bankName: a.bankName, accessScope: a.accessScope, bankGroupKey: a.bankGroupKey }) === 'adminOnly' ? 'Owner/Admin only · ' : ''}
                   {a.isOwnShop ? 'This shop' : 'Shared — other shop'}
                   {a.shareScope === 'sharedLinked' ? ' · Shared/linked' : ' · Only this shop'}
                   {a.bankName ? ` · ${a.bankName}` : ''}
                   {a.accountNumber ? ` · ${a.accountNumber}` : ''}
                 </p>
               </div>
-            ))}
+              );
+            })}
           </div>
           <h3 className="text-sm font-bold text-slate-900 mt-6 mb-2">Cash accounts</h3>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

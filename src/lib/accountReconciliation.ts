@@ -16,6 +16,7 @@ export interface ReconAccount {
   accountClass: 'cash' | 'online'; shareScope: string; accessScope?: string | null;
   ownerShopId: string; isOwnShop: boolean;
   bankName?: string | null; accountNumber?: string | null;
+  bankGroupKey?: string | null; bankGroupTotalShopId?: string | null;
 }
 
 export interface CashBreakdown {
@@ -81,7 +82,15 @@ export async function fetchReconAccounts(shopId: string): Promise<{
   });
   if (error) throw rpcError(error, 'Could not load accounts');
   const d = (data ?? {}) as { cashAccounts?: ReconAccount[]; onlineAccounts?: ReconAccount[] };
-  return { cashAccounts: d.cashAccounts ?? [], onlineAccounts: d.onlineAccounts ?? [] };
+  // Bank-group defence: only the own share may ever be listed/selected
+  // here, even if a stale RPC response still carries the other share
+  // (for a non-host shop that is the host share, which must not appear).
+  const ownShareOnly = (a: ReconAccount) =>
+    !a.bankGroupKey || a.ownerShopId === shopId;
+  return {
+    cashAccounts: (d.cashAccounts ?? []).filter(ownShareOnly),
+    onlineAccounts: (d.onlineAccounts ?? []).filter(ownShareOnly),
+  };
 }
 
 export async function fetchCashPreview(

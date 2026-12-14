@@ -1,4 +1,4 @@
-import { financeAccessScope, financeAccountClass } from './financeCore';
+import { financeAccessScope, financeAccountClass, isBankGroupAccount, isBankGroupTotalHost, type BankGroupDerivation } from './financeCore';
 import { isLegacyAllowanceSale } from './customerLedger';
 
 const num = (v: unknown) => {
@@ -13,45 +13,82 @@ export interface DashboardFinanceTotals {
   // Back-compatible own-shop aliases.
   ownCash: number; ownOnline: number; ownCashOnline: number;
   ownReceivableAccounts: number; ownPayableAccounts: number;
+  bankGroup: BankGroupDerivation | null;
 }
 
 type AccountLike = {
   id: string; ownerShopId?: string; type?: string; name?: string;
   accountClass?: string | null; shareScope?: string | null; accessScope?: string | null; bankName?: string | null;
+  bankGroupKey?: string | null; bankGroupTotalShopId?: string | null;
   balance?: number; isArchived?: boolean;
 };
-type SummaryLike = { shopId: string; [key: string]: unknown };
+type SummaryAccountLike = {
+  id: string; balance?: number;
+  bankGroupKey?: string | null; bankGroupTotalShopId?: string | null;
+};
+type SummaryLike = {
+  shopId: string; shopName?: string;
+  accounts?: SummaryAccountLike[];
+};
 
 /**
  * Dashboard finance totals are strictly the signed-in shop's own accounts.
- * Linked/other-shop summaries are accepted only for call-site compatibility
- * and deliberately ignored: a shared account owned by another shop is not
- * this shop's money, while a shared account owned by this shop counts once.
+ * Linked/other-shop summaries are otherwise ignored: a shared account owned
+ * by another shop is not this shop's money, while a shared account owned by
+ * this shop counts once. The one exception is the bank-group (Askari)
+ * total: when this shop is the total host, the other shop's share from the
+ * linked summary is added to Online so the dashboard shows the full bank
+ * total with its derivation. A non-host shop counts only its own share.
  * Cashier view is Shop Cash only and excludes owner/admin-only accounts even
  * if a previous admin login left them in the local cache.
  */
 export function computeDashboardFinanceTotals(
   accounts: ReadonlyArray<AccountLike>,
-  _linkedSummaries: ReadonlyArray<SummaryLike>,
+  linkedSummaries: ReadonlyArray<SummaryLike>,
   ownShopId: string,
   isAdmin = true,
 ): DashboardFinanceTotals {
   const t: DashboardFinanceTotals = {
     cash: 0, online: 0, cashOnline: 0, receivableAccounts: 0, payableAccounts: 0,
     ownCash: 0, ownOnline: 0, ownCashOnline: 0, ownReceivableAccounts: 0, ownPayableAccounts: 0,
+    bankGroup: null,
   };
+  let ownGroupAccount: AccountLike | null = null;
   const seen = new Set<string>();
   for (const acc of accounts) {
     if (!acc.id || acc.isArchived || seen.has(acc.id) || acc.ownerShopId !== ownShopId) continue;
     if (!isAdmin && (acc.type !== 'shopCash' ||
       financeAccessScope({ type: acc.type || '', name: acc.name || '', bankName: acc.bankName, accessScope: acc.accessScope }) === 'adminOnly')) continue;
     seen.add(acc.id);
+    if (isAdmin && isBankGroupAccount(acc) && !ownGroupAccount) ownGroupAccount = acc;
     const bal = Math.round(num(acc.balance));
     const cls = financeAccountClass(acc as any);
     if (cls === 'cash') t.cash += bal;
     else if (cls === 'online') t.online += bal;
     else if (cls === 'otherCurrentAsset') t.receivableAccounts += bal;
     else if (cls === 'currentLiability') t.payableAccounts += Math.abs(bal);
+  }
+  if (isAdmin && ownGroupAccount && isBankGroupTotalHost(ownGroupAccount, ownShopId)) {
+    for (const summary of linkedSummaries) {
+      if (!summary.shopId || summary.shopId === ownShopId) continue;
+      const other = (summary.accounts ?? []).find((a) =>
+        isBankGroupAccount(a) &&
+        String(a.bankGroupKey) === String(ownGroupAccount!.bankGroupKey) &&
+        String(a.bankGroupTotalShopId || '') === ownShopId);
+      if (!other) continue;
+      const ownShare = Math.round(num(ownGroupAccount.balance));
+      const otherShare = Math.round(num(other.balance));
+      t.online += otherShare;
+      t.bankGroup = {
+        groupKey: String(ownGroupAccount.bankGroupKey),
+        ownShare,
+        otherShare,
+        total: ownShare + otherShare,
+        otherShopName: summary.shopName || 'Other shop',
+        isTotalHost: true,
+      };
+      break;
+    }
   }
   t.cashOnline = t.cash + t.online;
   t.ownCash = t.cash; t.ownOnline = t.online; t.ownCashOnline = t.cashOnline;

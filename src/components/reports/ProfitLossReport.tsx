@@ -54,6 +54,7 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
   const [vendorNames, setVendorNames] = useState<Map<string, string>>(new Map());
   const [accountNames, setAccountNames] = useState<Map<string, string>>(new Map());
   const [otherIncome, setOtherIncome] = useState<ProfitLossOtherIncome[]>([]);
+  const [coaByCategory, setCoaByCategory] = useState<Map<string,string>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [selectedLedgerKey, setSelectedLedgerKey] = useState<string | null>(null);
@@ -75,7 +76,7 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
     }
     (async () => {
       try {
-        const [billRows, inventoryIds, vendors, accounts, reconRows, exchangeRows, fundRows] = await Promise.all([
+        const [billRows, inventoryIds, vendors, accounts, reconRows, exchangeRows, fundRows, coaRows, mappingRows] = await Promise.all([
           fetchBills(shopId),
           fetchInventoryExpenseIds(shopId),
           // Names only improve ledger readability; ids remain if lookup fails.
@@ -112,6 +113,12 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
             .eq('shopId', shopId).eq('status', 'posted').eq('sourceType', 'otherIncome')
             .then((res: any) => (res.error ? [] : res.data ?? []))
             .catch(() => []),
+          (supabase as any).from('chart_of_accounts').select('id,code,name')
+            .eq('shopId', shopId).eq('isActive', true)
+            .then((res: any) => (res.error ? [] : res.data ?? [])).catch(() => []),
+          (supabase as any).from('coa_mappings').select('coaId,sourceType,sourceId')
+            .eq('shopId', shopId).eq('isActive', true)
+            .then((res: any) => (res.error ? [] : res.data ?? [])).catch(() => []),
         ]);
         if (cancelled) return;
         setBills(billRows);
@@ -122,6 +129,11 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
         setAccountNames(new Map<string, string>(
           (accounts as any[]).map(a => [String(a.id), String(a.name)] as [string, string]),
         ));
+        const coaNames = new Map<string,string>((coaRows as any[]).map(c =>
+          [String(c.id), `${c.code} ${c.name}`] as [string,string]));
+        setCoaByCategory(new Map<string,string>((mappingRows as any[])
+          .filter(m => ['expenseCategory','systemKey'].includes(m.sourceType) && coaNames.has(m.coaId))
+          .map(m => [String(m.sourceId), coaNames.get(m.coaId)!] as [string,string])));
         setOtherIncome([
           ...(reconRows as any[]).map(r => ({
             id: r.id, date: r.businessDate, amount: r.difference,
@@ -358,6 +370,9 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
   if (result.employeeAllowance > 0) {
     notes.push(`Employee Allowance expense at cost: ${formatCurrency(result.employeeAllowance)} (non-cash, included in operating expenses).`);
   }
+  if (result.creditWaiver > 0) {
+    notes.push(`Credit Waiver write-off: ${formatCurrency(result.creditWaiver)} (non-cash operating expense; customer balance reduced, no cash/online/Askari account changed).`);
+  }
 
   const ledgerButton = (key: string, label: string) => (
     <button
@@ -464,7 +479,7 @@ export const ProfitLossReport: React.FC<ProfitLossReportProps> = ({
                   className="cursor-pointer hover:bg-violet-50/50"
                 >
                   <td className="px-8 py-4 text-sm font-bold text-slate-900">
-                    {row.category}
+                    {coaByCategory.get(row.category) ? `${coaByCategory.get(row.category)} — ${row.category}` : row.category}
                     <span className="block text-[11px] font-medium text-slate-400">
                       {row.expenseCount} paid · {row.billCount} bill(s)
                     </span>

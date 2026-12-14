@@ -241,6 +241,7 @@ test('computeCombinedTotal dedupes shared accounts, excludes archived, and enfor
     ownCurrentLiabilityTotal: 0,
     otherOtherCurrentAssetTotal: 0,
     otherCurrentLiabilityTotal: 0,
+    bankGroup: null,
   });
 
   const cashierTotal = computeCombinedTotal(accounts, linked, 'shop-a', false);
@@ -257,6 +258,7 @@ test('computeCombinedTotal dedupes shared accounts, excludes archived, and enfor
     ownCurrentLiabilityTotal: 0,
     otherOtherCurrentAssetTotal: 0,
     otherCurrentLiabilityTotal: 0,
+    bankGroup: null,
   });
 });
 
@@ -638,7 +640,7 @@ test('account classification excludes receivable/payable from cash+online totals
   const hostelcity = [
     makeAccount({ id: 'hc-cash', ownerShopId: 'hostelcity', name: 'Shop Cash', type: 'shopCash', balance: 27660 }),
     makeAccount({ id: 'hc-online', ownerShopId: 'hostelcity', name: 'Talha Khayyam Shop Online', type: 'primaryOnline', balance: 2750 }),
-    makeAccount({ id: 'hc-askari', ownerShopId: 'hostelcity', name: 'Askari Bank Hostelcity', type: 'secondaryBank', balance: 4150, accountClass: 'online', shareScope: 'shopOnly' }),
+    makeAccount({ id: 'hc-askari', ownerShopId: 'hostelcity', name: 'Askari Bank Hostelcity', type: 'secondaryBank', balance: 4150, accountClass: 'online', shareScope: 'shopOnly', accessScope: 'adminOnly', bankGroupKey: 'askari', bankGroupTotalShopId: 'hostelcity' }),
     makeAccount({ id: 'hc-recv', ownerShopId: 'hostelcity', name: 'Barakahu Receivable', type: 'secondaryBank', balance: 121600, accountClass: 'otherCurrentAsset', shareScope: 'shopOnly' }),
   ];
   const linked: LinkedShopFinanceSummary[] = [{
@@ -652,7 +654,7 @@ test('account classification excludes receivable/payable from cash+online totals
     accounts: [
       { id: 'bk-cash', name: 'Shop Cash', type: 'shopCash', accountClass: 'cash', shareScope: 'shopOnly', balance: 25450, isOverdrawn: false },
       { id: 'bk-online', name: 'Primary Online', type: 'primaryOnline', accountClass: 'online', shareScope: 'shopOnly', balance: 100, isOverdrawn: false },
-      { id: 'bk-askari', name: 'Askari Bank Barakahu', type: 'secondaryBank', accountClass: 'online', shareScope: 'shopOnly', balance: 200, isOverdrawn: false },
+      { id: 'bk-askari', name: 'Askari Bank Barakahu', type: 'secondaryBank', accountClass: 'online', shareScope: 'shopOnly', accessScope: 'adminOnly', bankGroupKey: 'askari', bankGroupTotalShopId: 'hostelcity', balance: 200, isOverdrawn: false },
       { id: 'bk-payable', name: 'Hostelcity Payable', type: 'secondaryBank', accountClass: 'currentLiability', shareScope: 'shopOnly', balance: -121600, isOverdrawn: false },
     ],
     cashOnlineTotal: 25750,
@@ -662,9 +664,15 @@ test('account classification excludes receivable/payable from cash+online totals
   }];
 
   const totals = computeCombinedTotal(hostelcity, linked, 'hostelcity', true);
-  assert.equal(totals.ownShopCashOnlineTotal, 34560);
+  // Host display includes the Askari total (4150 + 200); both-shops counts
+  // the Barakahu share exactly once: 34760 + 25750 - 200 = 60310.
+  assert.equal(totals.ownShopCashOnlineTotal, 34760);
   assert.equal(totals.otherShopCashOnlineTotal, 25750);
   assert.equal(totals.bothShopsCashOnlineTotal, 60310);
+  assert.deepEqual(totals.bankGroup, {
+    groupKey: 'askari', ownShare: 4150, otherShare: 200, total: 4350,
+    otherShopName: 'Moon Vapes Barakahu', isTotalHost: true,
+  });
   assert.equal(totals.ownOtherCurrentAssetTotal, 121600);
   assert.equal(totals.otherCurrentLiabilityTotal, 121600);
   assert.equal(financeDisplayBalance({ balance: -121600, type: 'secondaryBank', name: 'Hostelcity Payable', accountClass: 'currentLiability' }), 121600);
@@ -758,4 +766,100 @@ test('owner/admin-only access scope: stored value, system force, Askari fallback
   assert.equal(
     redactAdminOnlyAccountText('Transfer to Askari Bank Hostelcity', true),
     'Transfer to Askari Bank Hostelcity');
+});
+
+test('bank-group non-host view excludes host share everywhere and shows visible totals', () => {
+  const group = { bankGroupKey: 'askari', bankGroupTotalShopId: 'hostelcity', accountClass: 'online', shareScope: 'shopOnly', accessScope: 'adminOnly' } as const;
+  const barakahu = [
+    makeAccount({ id: 'bk-cash', ownerShopId: 'barakahu', name: 'Shop Cash', type: 'shopCash', balance: 25450 }),
+    makeAccount({ id: 'bk-online', ownerShopId: 'barakahu', name: 'Primary Online', type: 'primaryOnline', balance: 100 }),
+    makeAccount({ id: 'bk-askari', ownerShopId: 'barakahu', name: 'Askari Bank Barakahu', type: 'secondaryBank', balance: 200, ...group }),
+    makeAccount({ id: 'bk-payable', ownerShopId: 'barakahu', name: 'Hostelcity Payable', type: 'secondaryBank', balance: -121600, accountClass: 'currentLiability', shareScope: 'shopOnly' }),
+    // Stale host-share row left in Dexie from the old shared model.
+    makeAccount({ id: 'hc-askari', shopId: 'barakahu', ownerShopId: 'hostelcity', name: 'Askari Bank Hostelcity', type: 'secondaryBank', balance: 4150, ...group }),
+  ];
+  const staleLinked: LinkedShopFinanceSummary[] = [{
+    shopId: 'hostelcity', shopName: 'Moon Vapes Hostel City',
+    shopCashBalance: 27660, shopCashOverdrawn: false,
+    primaryOnlineBalance: 2750, primaryOnlineName: 'Talha Khayyam Shop Online', primaryOnlineOverdrawn: false,
+    accounts: [
+      { id: 'hc-cash', name: 'Shop Cash', type: 'shopCash', accountClass: 'cash', shareScope: 'shopOnly', balance: 27660, isOverdrawn: false },
+      { id: 'hc-online', name: 'Talha Khayyam Shop Online', type: 'primaryOnline', accountClass: 'online', shareScope: 'shopOnly', balance: 2750, isOverdrawn: false },
+      { id: 'hc-askari', name: 'Askari Bank Hostelcity', type: 'secondaryBank', accountClass: 'online', shareScope: 'shopOnly', accessScope: 'adminOnly', bankGroupKey: 'askari', bankGroupTotalShopId: 'hostelcity', balance: 4150, isOverdrawn: false },
+      { id: 'hc-recv', name: 'Barakahu Receivable', type: 'secondaryBank', accountClass: 'otherCurrentAsset', shareScope: 'shopOnly', balance: 121600, isOverdrawn: false },
+    ],
+    cashOnlineTotal: 34560, otherCurrentAssetTotal: 121600, currentLiabilityTotal: 0, fetchedAt: NOW,
+  }];
+
+  const totals = computeCombinedTotal(barakahu, staleLinked, 'barakahu', true);
+  assert.equal(totals.ownShopCashOnlineTotal, 25750);
+  assert.equal(totals.otherShopCashOnlineTotal, 30410); // 34560 - host share 4150
+  assert.equal(totals.bothShopsCashOnlineTotal, 56160); // visible total
+  assert.equal(totals.bankGroup?.isTotalHost, false);
+  assert.equal(totals.bankGroup?.ownShare, 200);
+
+  const view = summarizeVisibleFinanceView({
+    accounts: barakahu, transactions: [], linkedSummaries: staleLinked,
+    shopId: 'barakahu', isAdmin: true,
+  });
+  assert.equal(view.activeAccounts.some((a) => a.id === 'hc-askari'), false);
+  assert.equal(view.writableAccounts.some((a) => a.id === 'hc-askari'), false);
+  assert.equal(view.payableAccounts.some((a) => a.id === 'hc-askari'), false);
+  assert.equal(view.payableAccounts.some((a) => a.id === 'bk-askari'), true);
+  assert.equal(view.linkedSummaries[0].accounts?.some((a) => a.id === 'hc-askari'), false);
+  assert.equal(view.linkedSummaries[0].cashOnlineTotal, 30410);
+  assert.equal(view.combinedTotals.bothShopsCashOnlineTotal, 56160);
+
+  const hostShare = barakahu[4];
+  const ownShare = barakahu[2];
+  assert.equal(canSeeFinanceAccount(hostShare, 'barakahu', true), false);
+  assert.equal(canWriteFinanceAccount(hostShare, 'barakahu', true), false);
+  assert.equal(canPayFromFinanceAccount(hostShare, 'barakahu', true), false);
+  assert.equal(canSeeFinanceAccount(ownShare, 'barakahu', true), true);
+  assert.equal(canPayFromFinanceAccount(ownShare, 'barakahu', true), true);
+  assert.equal(canSeeFinanceAccount(ownShare, 'barakahu', false), false);
+  // Host may see the other share (summary context) but never write/pay from it.
+  assert.equal(canSeeFinanceAccount(ownShare, 'hostelcity', true), true);
+  assert.equal(canWriteFinanceAccount(ownShare, 'hostelcity', true), false);
+  assert.equal(canPayFromFinanceAccount(ownShare, 'hostelcity', true), false);
+  assert.equal(canSeeFinanceAccount(ownShare, 'hostelcity', false), false);
+
+  const cashier = computeCombinedTotal(barakahu, staleLinked, 'barakahu', false);
+  assert.equal(cashier.ownShopCashOnlineTotal, 25450);
+  assert.equal(cashier.bothShopsCashOnlineTotal, 25450);
+  assert.equal(cashier.bankGroup, null);
+});
+
+test('bank-group transfer rebalancing to other share via summary snapshot', async () => {
+  const group = { bankGroupKey: 'askari', bankGroupTotalShopId: 'hostelcity', accountClass: 'online', shareScope: 'shopOnly', accessScope: 'adminOnly' } as const;
+  const hostShare = makeAccount({ id: 'hc-askari', ownerShopId: 'hostelcity', name: 'Askari Bank Hostelcity', type: 'secondaryBank', balance: 4150, ...group });
+  const otherSnapshot = makeAccount({ id: 'bk-askari', shopId: 'barakahu', ownerShopId: 'barakahu', name: 'Askari Bank Barakahu', type: 'secondaryBank', balance: 200, ...group });
+  const cash = makeAccount({ id: 'hc-cash', ownerShopId: 'hostelcity', name: 'Shop Cash', type: 'shopCash', balance: 1000 });
+  const mem = makeMemoryStore({ accounts: [hostShare, cash] });
+  const actor = { createdBy: 'hostelcity', actorRole: 'admin' as const, actorName: 'Owner' };
+
+  await transferFundsInStore({
+    shopId: 'hostelcity', fromAccountId: 'hc-askari', toAccountId: 'bk-askari',
+    amount: 150, actor, toAccountSnapshot: otherSnapshot,
+  }, mem.store);
+  assert.equal(mem.accounts.get('hc-askari')?.balance, 4000);
+  assert.equal(mem.accounts.get('bk-askari')?.balance, 350);
+
+  // Non-group source may not write into the other share.
+  await assert.rejects(
+    () => transferFundsInStore({
+      shopId: 'hostelcity', fromAccountId: 'hc-cash', toAccountId: 'bk-askari',
+      amount: 100, actor,
+    }, mem.store),
+    /cannot transfer to/,
+  );
+  // Own-share debit guard: amount above own share blocked even though the
+  // bank total (4350) would cover it.
+  await assert.rejects(
+    () => transferFundsInStore({
+      shopId: 'hostelcity', fromAccountId: 'hc-askari', toAccountId: 'bk-askari',
+      amount: 4200, actor,
+    }, mem.store),
+    /Insufficient balance/,
+  );
 });

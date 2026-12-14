@@ -3,7 +3,8 @@
  * Customer ledger (mirror of Vendor Ledger): every sale to the customer is
  * a debit (what they got, item by item); cash/online part is an immediate
  * credit (paid on the spot), credit part stays in the running balance.
- * Manual credit rows: 'given' = debit, 'taken' = payment credit.
+ * Manual credit rows: 'given' = debit, 'taken' = payment credit,
+ * 'waiver' = non-cash write-off credit (Muse SQL 18, never paid).
  *
  * Employee allowance (Sabtain / Talha): per shop, per calendar month
  * (Asia/Karachi). Usage is derived from the employee customer's
@@ -36,10 +37,11 @@ export interface CustomerLedgerLine {
   date: Date;
   dayKey: string;
   label: string;
-  kind: 'sale' | 'manualGiven' | 'payment';
+  kind: 'sale' | 'manualGiven' | 'payment' | 'waiver';
   items: SaleItemLine[];
   debit: number;   // got / credit taken
   credit: number;  // paid (on the spot or later payment)
+  waived: number;  // non-cash waiver/write-off (never cash received)
   balance: number; // running, chronological
   mlUsed: number;
   receiptId: string | null;
@@ -60,7 +62,7 @@ export function buildCustomerLedger(sales: any[], manualCredits: any[]): Custome
       id: `sale:${s.id}`, date, dayKey: pktDayKey(date),
       label: `Receipt #${String(s.id || '').slice(-6).toUpperCase()} · ${s.paymentMethod || 'sale'}${creditPart > 0 && creditPart < total ? ` (credit ${creditPart})` : ''}`,
       kind: 'sale', items,
-      debit: total, credit: round2(total - creditPart),
+      debit: total, credit: round2(total - creditPart), waived: 0,
       mlUsed: round2(items.reduce((a, i) => a + (i.ml || 0), 0)),
       receiptId: s.id ? String(s.id) : null, manualCreditId: null,
       paymentMethod: s.paymentMethod || null,
@@ -69,24 +71,28 @@ export function buildCustomerLedger(sales: any[], manualCredits: any[]): Custome
   for (const c of manualCredits || []) {
     const date = c._date instanceof Date ? c._date : new Date(c.createdAt || 0);
     const taken = c.transactionType === 'taken';
+    const waiver = c.transactionType === 'waiver';
     raw.push({
       id: `credit:${c.id}`, date, dayKey: pktDayKey(date),
-      label: c.description || (taken ? 'Credit payment received' : 'Manual credit given (no item detail)'),
-      kind: taken ? 'payment' : 'manualGiven', items: [],
-      debit: taken ? 0 : Math.abs(num(c.amount)),
+      label: c.description || (waiver
+        ? 'Credit waived / written off (non-cash, no account effect)'
+        : taken ? 'Credit payment received' : 'Manual credit given (no item detail)'),
+      kind: waiver ? 'waiver' : taken ? 'payment' : 'manualGiven', items: [],
+      debit: taken || waiver ? 0 : Math.abs(num(c.amount)),
       credit: taken ? Math.abs(num(c.amount)) : 0,
+      waived: waiver ? Math.abs(num(c.amount)) : 0,
       mlUsed: 0, receiptId: null, manualCreditId: String(c.id),
       paymentMethod: c.paymentMethod || null,
     });
   }
   raw.sort((a, b) => a.date.getTime() - b.date.getTime());
   let balance = 0;
-  return raw.map(l => { balance = round2(balance + l.debit - l.credit); return { ...l, balance }; });
+  return raw.map(l => { balance = round2(balance + l.debit - l.credit - l.waived); return { ...l, balance }; });
 }
 
 export interface CustomerSummary {
   customerId: string; name: string; phone: string | null;
-  totalTaken: number; totalPaid: number; balance: number;
+  totalTaken: number; totalPaid: number; totalWaived: number; balance: number;
   lastActivity: Date | null; isEmployee: boolean;
 }
 
@@ -98,6 +104,7 @@ export function summarizeCustomer(
     phone: customer.phone || null,
     totalTaken: round2(lines.reduce((a, l) => a + l.debit, 0)),
     totalPaid: round2(lines.reduce((a, l) => a + l.credit, 0)),
+    totalWaived: round2(lines.reduce((a, l) => a + l.waived, 0)),
     balance: lines.length ? lines[lines.length - 1].balance : 0,
     lastActivity: lines.length ? lines[lines.length - 1].date : null,
     isEmployee,

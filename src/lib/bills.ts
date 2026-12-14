@@ -281,3 +281,41 @@ export const billBalance = (b: BillRow): number =>
 export const isOverdue = (b: BillRow, today = new Date()): boolean =>
   b.status !== 'paid' && b.status !== 'void' && !!b.dueDate &&
   new Date(b.dueDate + 'T23:59:59') < today;
+
+export interface LiabilitySourceInput {
+  sourceType: string; sourceId: string; sourceLabel?: string;
+}
+/** Admin only: bill paid by someone else; liability increases, no cash leg. */
+export const payBillViaLiability = (p: {
+  shopId: string; billId: string; amount: number;
+  source: LiabilitySourceInput; paymentDate?: string;
+  reference?: string; note?: string;
+}) => rpc('pay_bill_via_liability', {
+  p_payment_id: newBillId(), p_shop_id: p.shopId, p_bill_id: p.billId,
+  p_amount: p.amount, p_source_type: p.source.sourceType,
+  p_source_id: p.source.sourceId, p_source_label: p.source.sourceLabel || null,
+  p_payment_date: p.paymentDate ?? null,
+  p_reference: p.reference || null, p_note: p.note || null,
+});
+export const createExpenseViaLiability = (p: {
+  shopId: string; category: string; description: string; amount: number;
+  expenseDate?: string; vendorId?: string | null; source: LiabilitySourceInput;
+}) => rpc('create_expense_via_liability', {
+  p_expense_id: newBillId(), p_shop_id: p.shopId, p_category: p.category,
+  p_description: p.description, p_amount: p.amount,
+  p_expense_date: p.expenseDate ?? null, p_vendor_id: p.vendorId || null,
+  p_source_type: p.source.sourceType, p_source_id: p.source.sourceId,
+  p_source_label: p.source.sourceLabel || null,
+  p_reference: null, p_note: null,
+});
+export const recordInventoryExpenseViaLiability = (p: {
+  shopId: string; vendorId: string; category: string; description: string;
+  expenseDate?: string; items: BillItemInput[]; source: LiabilitySourceInput;
+}) => rpc('record_inventory_expense_via_liability', {
+  p_expense_id: newBillId(), p_shop_id: p.shopId, p_vendor_id: p.vendorId,
+  p_category: p.category, p_description: p.description,
+  p_expense_date: p.expenseDate ?? null, p_items: p.items,
+  p_source_type: p.source.sourceType, p_source_id: p.source.sourceId,
+  p_source_label: p.source.sourceLabel || null,
+  p_reference: null, p_note: null,
+});

@@ -1,5 +1,5 @@
 -- Created by Muse (Sheru) — Muse SQL 18: Admin non-cash customer credit waiver / write-off
--- Status: Not run yet.
+-- Status: Applied live 14 Dec 2026.
 -- =====================================================================
 -- Credit Waiver / Write-off (user, 14 Dec 2026): admin can waive part
 -- or all of a customer's credit balance (first use: Sabtain Barakahu

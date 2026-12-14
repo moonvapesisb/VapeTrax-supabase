@@ -25,6 +25,8 @@ import {
   FINANCE_ACCOUNT_CLASS_LABELS,
   FINANCE_SHARE_SCOPE_LABELS,
   isAdminOnlyFinanceAccount,
+  isBankGroupAccount,
+  isBankGroupTotalHost,
   isCashOnlineAccount,
   redactAdminOnlyAccountText,
   computeCombinedTotal,
@@ -48,6 +50,7 @@ import {
   type FinanceDirection,
   type FinanceLocalStore,
   type FinanceReconciliationMismatch,
+  type BankGroupDerivation,
   type FinanceTransactionType,
   type PayoutCategory,
   type VisibleFinanceSummary,
@@ -68,6 +71,8 @@ export {
   FINANCE_ACCOUNT_CLASS_LABELS,
   FINANCE_SHARE_SCOPE_LABELS,
   isAdminOnlyFinanceAccount,
+  isBankGroupAccount,
+  isBankGroupTotalHost,
   isCashOnlineAccount,
   redactAdminOnlyAccountText,
   computeCombinedTotal,
@@ -80,6 +85,7 @@ export {
   reconcileFinanceAccounts,
   summarizeVisibleFinanceView,
   type ActorMeta,
+  type BankGroupDerivation,
   type FinanceAccessScope,
   type FinanceAccountClass,
   type FinanceAccountType,
@@ -203,6 +209,10 @@ export async function fetchLinkedShopsFinanceSummary(
             accountClass: String(acc.accountClass ?? ''),
             shareScope: String(acc.shareScope ?? ''),
             accessScope: String(acc.accessScope ?? ''),
+            counterpartyShopId: acc.counterpartyShopId == null ? null : String(acc.counterpartyShopId),
+            bankGroupKey: acc.bankGroupKey == null ? null : String(acc.bankGroupKey),
+            bankGroupTotalShopId: acc.bankGroupTotalShopId == null ? null : String(acc.bankGroupTotalShopId),
+            ownerShopId: acc.ownerShopId == null ? String(item.shopId ?? '') : String(acc.ownerShopId),
             balance: Math.round(Number(acc.balance) || 0),
             isOverdrawn: Boolean(acc.isOverdrawn),
           })).filter((acc) => Boolean(acc.id))
@@ -372,15 +382,19 @@ export async function updateFinanceAccountDetails(params: {
     const currentClass = financeAccountClass(existing);
     const currentScope = financeShareScope(existing);
     const currentAccess = financeAccessScope(existing);
-    const nextClass = existing.type === 'secondaryBank'
-      ? (params.accountClass ?? currentClass)
-      : currentClass;
-    const nextScope = existing.type === 'secondaryBank'
-      ? (params.shareScope ?? currentScope)
-      : 'shopOnly';
-    const nextAccess = existing.type === 'secondaryBank'
-      ? (params.accessScope ?? currentAccess)
-      : 'allStaff';
+    const isGroup = isBankGroupAccount(existing);
+    const nextClass = isGroup ? 'online'
+      : existing.type === 'secondaryBank'
+        ? (params.accountClass ?? currentClass)
+        : currentClass;
+    const nextScope = isGroup ? 'shopOnly'
+      : existing.type === 'secondaryBank'
+        ? (params.shareScope ?? currentScope)
+        : 'shopOnly';
+    const nextAccess = isGroup ? 'adminOnly'
+      : existing.type === 'secondaryBank'
+        ? (params.accessScope ?? currentAccess)
+        : 'allStaff';
     if (existing.type !== 'secondaryBank' &&
         ((params.accountClass && params.accountClass !== currentClass) ||
          (params.shareScope && params.shareScope !== 'shopOnly') ||
@@ -584,6 +598,7 @@ export async function transferFunds(params: {
   notes?: string | null;
   occurredAt?: string;
   actor: ActorMeta;
+  toAccountSnapshot?: FinanceAccountRow;
 }): Promise<{ transferId: string; queueId: number }> {
   return transferFundsInStore(params, dexieFinanceStore);
 }

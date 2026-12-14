@@ -12,7 +12,7 @@ import {
   syncFinanceFromCloud,
   type LocalTable,
 } from './sync';
-import { fetchLinkedShopsFinanceSummary, isAdminOnlyFinanceAccount } from './financeAccounts';
+import { fetchLinkedShopsFinanceSummary, isAdminOnlyFinanceAccount, isBankGroupAccount } from './financeAccounts';
 import { applyServerRows, refreshLocalBottles, refreshLocalRows, removeLocalRows } from './liveStock';
 import { freshTicket } from './freshness';
 
@@ -918,6 +918,7 @@ async function applyFinanceAccountLiveEvent(
   row: FinanceAccountRow,
   sharedBankOnly: boolean,
   isAdmin = true,
+  ownShopId = '',
 ): Promise<void> {
   if (event === 'DELETE') {
     if (row?.id) await db.financeAccounts.delete(String(row.id));
@@ -929,7 +930,15 @@ async function applyFinanceAccountLiveEvent(
     return;
   }
   if (sharedBankOnly && row.type !== 'secondaryBank') return;
-  if (sharedBankOnly && row.shareScope && row.shareScope !== 'sharedLinked') {
+  // Bank-group other share: keep it cached only for the total host (it
+  // feeds the Askari total derivation; it is never rendered as a card or
+  // selector row). A non-host shop must not cache the host share.
+  const isOtherGroupShare = isBankGroupAccount(row) && row.ownerShopId !== ownShopId;
+  if (isOtherGroupShare && String(row.bankGroupTotalShopId || '') !== ownShopId) {
+    await db.financeAccounts.delete(String(row.id));
+    return;
+  }
+  if (sharedBankOnly && !isOtherGroupShare && row.shareScope && row.shareScope !== 'sharedLinked') {
     await db.financeAccounts.delete(String(row.id));
     return;
   }
@@ -958,7 +967,7 @@ async function applyFinanceTxLiveEvent(
   if (sharedBankOnly) {
     const acc = await db.financeAccounts.get(row.accountId);
     if (acc && acc.type !== 'secondaryBank') return;
-    if (acc?.shareScope && acc.shareScope !== 'sharedLinked') return;
+    if (acc && !isBankGroupAccount(acc) && acc.shareScope && acc.shareScope !== 'sharedLinked') return;
     if (!acc) {
       // A shared-linked secondary tx arrived before its account was cached locally.
       void syncFinanceFromCloud(state.shopId, { isAdmin: state.isAdmin ?? undefined });
@@ -1030,7 +1039,7 @@ async function syncLinkedFinanceChannels(state: LiveState): Promise<void> {
       (payload) => {
         const evt = payload.eventType as 'INSERT' | 'UPDATE' | 'DELETE';
         const row = (evt === 'DELETE' ? payload.old : payload.new) as FinanceAccountRow;
-        void applyFinanceAccountLiveEvent(evt, row, true, true);
+        void applyFinanceAccountLiveEvent(evt, row, true, true, state.shopId);
       },
     );
     ch.on(
@@ -1059,7 +1068,7 @@ async function connectFinanceChannel(state: LiveState): Promise<void> {
     (payload) => {
       const evt = payload.eventType as 'INSERT' | 'UPDATE' | 'DELETE';
       const row = (evt === 'DELETE' ? payload.old : payload.new) as FinanceAccountRow;
-      void applyFinanceAccountLiveEvent(evt, row, false, state.isAdmin ?? false);
+      void applyFinanceAccountLiveEvent(evt, row, false, state.isAdmin ?? false, state.shopId);
     },
   );
   channel.on(

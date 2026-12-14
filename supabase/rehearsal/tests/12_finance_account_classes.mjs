@@ -4,6 +4,7 @@ import {
 } from '../lib.mjs';
 
 const FILE = migrationFiles().find(m => m.version === '20261212090000');
+const FILE17 = migrationFiles().find(m => m.version === '20261213210000');
 const A = MAIN_SHOP;
 const B = '33333333-3333-4333-8333-333333333333';
 const { ok, expectError, done } = reporter();
@@ -16,7 +17,9 @@ await migrate(db, {
         insert into auth.users (id, email) values ('${B}', 'classes-b@example.invalid');
         insert into public.profiles (id, username, role, "shopId")
           values ('${B}', 'Classes B', 'admin', '${B}');
-        insert into public.settings ("shopId", "shopName") values ('${B}', 'Classes Branch B');
+        update public.settings set "shopName" = 'Moon Vapes Hostel City'
+         where "shopId" = '${A}';
+        insert into public.settings ("shopId", "shopName") values ('${B}', 'Moon Vapes Barakahu');
         insert into public.shop_links ("shopA", "shopB")
           values (least('${A}'::uuid, '${B}'::uuid), greatest('${A}'::uuid, '${B}'::uuid));
         insert into public.finance_accounts
@@ -24,7 +27,8 @@ await migrate(db, {
         values
           ('class-recv-a', '${A}', '${A}', 'Barakahu Receivable', 'secondaryBank', 121600, false, false, now(), now()),
           ('class-askari-a', '${A}', '${A}', 'Askari Bank Hostelcity', 'secondaryBank', 4150, false, false, now(), now()),
-          ('class-payable-b', '${B}', '${B}', 'Hostelcity Payable', 'secondaryBank', -121600, true, false, now(), now());
+          ('class-payable-b', '${B}', '${B}', 'Hostelcity Payable', 'secondaryBank', -121600, true, false, now(), now()),
+          ('class-askari-b', '${B}', '${B}', 'Askari Bank Barakahu', 'secondaryBank', 0, false, false, now(), now());
       `);
     },
   },
@@ -34,7 +38,8 @@ ok('Muse SQL 9 exists and all migrations apply twice', !!FILE);
 const q1 = async (sql, p = []) => (await db.query(sql, p)).rows[0];
 const call = async (uid, fn, args = {}) => (await rpc(db, uid, fn, args)).rows[0].result;
 const acct = id => q1(
-  `select id, name, type, "accountClass", "shareScope", balance::float8 as balance
+  `select id, name, type, "accountClass", "shareScope", balance::float8 as balance,
+          "bankGroupKey", "bankGroupTotalShopId"
      from public.finance_accounts where id = $1`, [id],
 );
 const sysAcct = (shop, type) => q1(
@@ -50,8 +55,15 @@ ok('backfill receivable as otherCurrentAsset/shopOnly',
   recv.accountClass === 'otherCurrentAsset' && recv.shareScope === 'shopOnly');
 ok('backfill payable as currentLiability/shopOnly with negative owed balance',
   payable.accountClass === 'currentLiability' && payable.shareScope === 'shopOnly' && payable.balance === -121600);
-ok('backfill existing secondary bank as online/sharedLinked',
-  askari.accountClass === 'online' && askari.shareScope === 'sharedLinked');
+// Muse SQL 17: the Askari pair forms one bank group (total in
+// Hostelcity), so both shares are forced online/shopOnly/adminOnly
+// instead of the SQL 9 sharedLinked backfill.
+ok('Askari shares tagged bank group, forced online/shopOnly (SQL 17)',
+  askari.accountClass === 'online' && askari.shareScope === 'shopOnly'
+  && askari.bankGroupKey === 'askari' && askari.bankGroupTotalShopId === A
+  && (await acct('class-askari-b')).bankGroupKey === 'askari'
+  && (await acct('class-askari-b')).bankGroupTotalShopId === A
+  && (await acct('class-askari-b')).shareScope === 'shopOnly');
 ok('system accounts fixed cash/online shopOnly',
   (await sysAcct(A, 'shopCash')).accountClass === 'cash'
   && (await sysAcct(A, 'shopCash')).shareScope === 'shopOnly'
@@ -66,6 +78,13 @@ await call(A, 'update_finance_account_v2', {
 await db.exec(read(FILE.path));
 ok('rerun does not overwrite admin class/scope edits',
   (await acct('class-askari-a')).shareScope === 'shopOnly');
+// SQL 9 alone downgrades later summary/guard definitions (RERUN_UNSAFE
+// on live); restore the Muse SQL 17 bank-group versions for the rest
+// of this test.
+await db.exec(read(FILE17.path));
+ok('rerunning SQL 17 after SQL 9 keeps the Askari bank group tagged',
+  (await acct('class-askari-a')).bankGroupKey === 'askari'
+  && (await acct('class-askari-a')).shareScope === 'shopOnly');
 
 await expectError('system account class/scope cannot be changed',
   async () => call(A, 'update_finance_account_v2', {
@@ -109,10 +128,11 @@ await call(B, 'create_finance_account_v2', {
 
 // RLS: A directly sees shared B only, not shop-only B asset/liability.
 const visibleToA = (await asUser(db, A, `select id from public.finance_accounts`)).rows.map(r => r.id);
-ok('linked admin directly sees sharedLinked only',
+ok('linked admin directly sees sharedLinked only (not the other Askari share)',
   visibleToA.includes('class-shared-b')
   && !visibleToA.includes('class-asset-b')
-  && !visibleToA.includes('class-payable-b'));
+  && !visibleToA.includes('class-payable-b')
+  && !visibleToA.includes('class-askari-b'));
 
 await expectError('linked admin cannot write shop-only other-shop account',
   async () => call(A, 'transfer_funds', {
@@ -164,6 +184,9 @@ const branch = summary.find(s => s.shopId === B);
 ok('linked summary returns accounts array with class/scope',
   !!branch && branch.accounts.some(a => a.id === 'class-payable-b'
     && a.accountClass === 'currentLiability' && a.shareScope === 'shopOnly'));
+ok('host linked summary shows Barakahu Askari share with bank-group fields',
+  branch.accounts.some(a => a.id === 'class-askari-b'
+    && a.bankGroupKey === 'askari' && a.bankGroupTotalShopId === A));
 ok('linked summary cash+online excludes asset/liability',
   branch.cashOnlineTotal === 8500
   && branch.otherCurrentAssetTotal === 900

@@ -97,10 +97,38 @@ export const FINANCE_ACCESS_SCOPE_LABELS: Readonly<Record<FinanceAccessScope, st
 };
 
 type AccountClassFields = Pick<FinanceAccountRow, 'type' | 'name'> &
-  Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope'>>;
+  Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope' | 'bankGroupKey' | 'bankGroupTotalShopId'>>;
+
+/**
+ * Bank-group model (Muse SQL 17): one real bank account (e.g. Askari) split
+ * into per-shop share accounts. The total lives in the host shop only
+ * (bankGroupTotalShopId); the other shop sees only its own share. Shares are
+ * forced shopOnly / adminOnly / online / secondaryBank server-side.
+ */
+export type BankGroupFields = Partial<Pick<FinanceAccountRow, 'bankGroupKey' | 'bankGroupTotalShopId'>>;
+
+export function isBankGroupAccount(account: BankGroupFields): boolean {
+  return Boolean(String(account.bankGroupKey || '').trim());
+}
+
+/** True when `shopId` is the shop that carries the bank-group total. */
+export function isBankGroupTotalHost(account: BankGroupFields, shopId: string): boolean {
+  return isBankGroupAccount(account) && Boolean(shopId) &&
+    String(account.bankGroupTotalShopId || '') === shopId;
+}
+
+export interface BankGroupDerivation {
+  groupKey: string;
+  ownShare: number;
+  otherShare: number;
+  total: number;
+  otherShopName: string;
+  isTotalHost: boolean;
+}
 
 /** Classification with fallback for rows cached before Muse SQL 9. */
 export function financeAccountClass(account: AccountClassFields): FinanceAccountClass {
+  if (isBankGroupAccount(account)) return 'online';
   const raw = String(account.accountClass || '');
   if (raw === 'cash' || raw === 'online' || raw === 'otherCurrentAsset' || raw === 'currentLiability') {
     return raw;
@@ -114,6 +142,7 @@ export function financeAccountClass(account: AccountClassFields): FinanceAccount
 
 /** Sharing scope with fallback: old secondary accounts were shared. */
 export function financeShareScope(account: AccountClassFields): FinanceShareScope {
+  if (isBankGroupAccount(account)) return 'shopOnly';
   const raw = String(account.shareScope || '');
   if (raw === 'shopOnly' || raw === 'sharedLinked') return raw;
   return account.type === 'secondaryBank' ? 'sharedLinked' : 'shopOnly';
@@ -192,8 +221,9 @@ export function isOverdrawn(
 /** Owner/admin-only visibility. Cached pre-SQL13 Askari/Askeri rows fail closed for cashiers. */
 export function financeAccessScope(
   account: Pick<FinanceAccountRow, 'type' | 'name'> &
-    Partial<Pick<FinanceAccountRow, 'accessScope' | 'bankName'>>,
+    Partial<Pick<FinanceAccountRow, 'accessScope' | 'bankName' | 'bankGroupKey'>>,
 ): FinanceAccessScope {
+  if (isBankGroupAccount(account)) return 'adminOnly';
   if (account.type === 'shopCash' || account.type === 'primaryOnline') return 'allStaff';
   const raw = String(account.accessScope || '');
   if (raw === 'allStaff' || raw === 'adminOnly') return raw;
@@ -204,7 +234,7 @@ export function financeAccessScope(
 
 export function isAdminOnlyFinanceAccount(
   account: Pick<FinanceAccountRow, 'type' | 'name'> &
-    Partial<Pick<FinanceAccountRow, 'accessScope' | 'bankName'>>,
+    Partial<Pick<FinanceAccountRow, 'accessScope' | 'bankName' | 'bankGroupKey'>>,
 ): boolean {
   return financeAccessScope(account) === 'adminOnly';
 }
@@ -228,7 +258,7 @@ export function redactAdminOnlyAccountText(
 /** Visibility rule matching server RLS: cashiers see only their shop's shopCash account. */
 export function canSeeFinanceAccount(
   account: Pick<FinanceAccountRow, 'ownerShopId' | 'type' | 'name'> &
-    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope' | 'bankName'>>,
+    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope' | 'bankName' | 'bankGroupKey' | 'bankGroupTotalShopId'>>,
   shopId: string,
   isAdmin: boolean,
 ): boolean {
@@ -237,6 +267,11 @@ export function canSeeFinanceAccount(
     return account.ownerShopId === shopId && account.type === 'shopCash' &&
       !isAdminOnlyFinanceAccount(account);
   }
+  if (isBankGroupAccount(account)) {
+    // Own share always; the other share only for the total host (summary
+    // contexts). A non-host never sees the host share, even from stale cache.
+    return account.ownerShopId === shopId || isBankGroupTotalHost(account, shopId);
+  }
   return account.ownerShopId === shopId ||
     (account.type === 'secondaryBank' && financeShareScope(account) === 'sharedLinked');
 }
@@ -244,11 +279,17 @@ export function canSeeFinanceAccount(
 /** Write permission rule matching server checks (UI/Dexie guard before queueing). */
 export function canWriteFinanceAccount(
   account: Pick<FinanceAccountRow, 'ownerShopId' | 'type' | 'name' | 'isArchived'> &
-    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope' | 'bankName'>>,
+    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope' | 'bankName' | 'bankGroupKey' | 'bankGroupTotalShopId'>>,
   shopId: string,
   isAdmin: boolean,
 ): boolean {
   if (!shopId || account.isArchived) return false;
+  if (isBankGroupAccount(account)) {
+    // Payments debit the own share only; the other share is never writable
+    // (transfer destination rebalancing is the one exception, handled in
+    // transferFundsInStore).
+    return isAdmin && account.ownerShopId === shopId;
+  }
   if (!isAdmin) {
     return account.ownerShopId === shopId && account.type === 'shopCash' &&
       !isAdminOnlyFinanceAccount(account);
@@ -260,7 +301,7 @@ export function canWriteFinanceAccount(
 /** Expenses, bill payments and payouts may only leave Cash/Online accounts. */
 export function canPayFromFinanceAccount(
   account: Pick<FinanceAccountRow, 'ownerShopId' | 'type' | 'name' | 'isArchived'> &
-    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope' | 'bankName'>>,
+    Partial<Pick<FinanceAccountRow, 'accountClass' | 'shareScope' | 'accessScope' | 'bankName' | 'bankGroupKey' | 'bankGroupTotalShopId'>>,
   shopId: string,
   isAdmin: boolean,
 ): boolean {
@@ -339,6 +380,14 @@ export function reconcileFinanceAccounts(
  * shared other-shop account is counted once in the other-shop total.
  * Legacy linked summaries without an accounts array fall back to
  * cash+primary plus visible shared accounts for that shop.
+ *
+ * Bank-group (Askari) model: the host shop's own cash+online display
+ * includes the full bank total (own share + other share, from the linked
+ * summary or a locally cached other-share row), and the both-shops total
+ * subtracts the other share once so it is counted exactly once. A
+ * non-host shop never counts the host share: if stale summary/cache data
+ * still carries it, it is excluded from the other-shop display, giving a
+ * visible both-shops total. Cashiers see Shop Cash only, no derivation.
  */
 export function computeCombinedTotal(
   accounts: ReadonlyArray<FinanceAccountRow>,
@@ -358,15 +407,18 @@ export function computeCombinedTotal(
   ownCurrentLiabilityTotal: number;
   otherOtherCurrentAssetTotal: number;
   otherCurrentLiabilityTotal: number;
+  bankGroup: BankGroupDerivation | null;
 } {
   const seenIds = new Set<string>();
   let ownCash = 0;
   let ownPrimary = 0;
   let accessibleBanks = 0;
-  let ownShopCashOnlineTotal = 0;
+  let ownRawCashOnlineTotal = 0;
   let ownOtherCurrentAssetTotal = 0;
   let ownCurrentLiabilityTotal = 0;
   const visibleSharedOther: FinanceAccountRow[] = [];
+  let ownGroupAccount: FinanceAccountRow | null = null;
+  let cachedOtherGroupAccount: FinanceAccountRow | null = null;
 
   for (const acc of accounts) {
     if (acc.isArchived || seenIds.has(acc.id) || !canSeeFinanceAccount(acc, ownShopId, isAdmin)) {
@@ -375,16 +427,27 @@ export function computeCombinedTotal(
     seenIds.add(acc.id);
     const bal = Math.round(Number(acc.balance) || 0);
     const cls = financeAccountClass(acc);
-    if (acc.type === 'secondaryBank' && (cls === 'cash' || cls === 'online')) {
+    if (isBankGroupAccount(acc)) {
+      if (acc.ownerShopId === ownShopId) {
+        if (!ownGroupAccount) ownGroupAccount = acc;
+      } else if (!cachedOtherGroupAccount) {
+        // Other share cached locally (host view / optimistic rebalance).
+        // It is summary-context data, never a card/selector row, and its
+        // balance feeds the derivation instead of the other-shop total.
+        cachedOtherGroupAccount = acc;
+      }
+    }
+    if (acc.type === 'secondaryBank' && (cls === 'cash' || cls === 'online') &&
+        !(isBankGroupAccount(acc) && acc.ownerShopId !== ownShopId)) {
       accessibleBanks += bal;
     }
     if (acc.ownerShopId === ownShopId) {
       if (acc.type === 'shopCash') ownCash += bal;
       if (acc.type === 'primaryOnline') ownPrimary += bal;
-      if (cls === 'cash' || cls === 'online') ownShopCashOnlineTotal += bal;
+      if (cls === 'cash' || cls === 'online') ownRawCashOnlineTotal += bal;
       else if (cls === 'otherCurrentAsset') ownOtherCurrentAssetTotal += bal;
       else if (cls === 'currentLiability') ownCurrentLiabilityTotal += Math.abs(bal);
-    } else {
+    } else if (!isBankGroupAccount(acc)) {
       visibleSharedOther.push(acc);
     }
   }
@@ -392,6 +455,7 @@ export function computeCombinedTotal(
   let otherShopCashOnlineTotal = 0;
   let otherOtherCurrentAssetTotal = 0;
   let otherCurrentLiabilityTotal = 0;
+  let summaryOtherGroup: { balance: number; shopName: string } | null = null;
   const summarizedShops = new Set<string>();
   if (isAdmin) {
     for (const summary of linkedSummaries) {
@@ -404,11 +468,23 @@ export function computeCombinedTotal(
           if (!acc.id || seenSummaryIds.has(acc.id)) continue;
           seenSummaryIds.add(acc.id);
           const bal = Math.round(Number(acc.balance) || 0);
+          if (isBankGroupAccount(acc)) {
+            if (!summaryOtherGroup) {
+              summaryOtherGroup = { balance: bal, shopName: summary.shopName };
+            }
+            // Host share in a stale summary for a non-host caller: exclude
+            // it from the other-shop display entirely.
+            if (String(acc.bankGroupTotalShopId || '') === summary.shopId &&
+                summary.shopId !== ownShopId) {
+              continue;
+            }
+          }
           const cls = financeAccountClass({
             type: acc.type,
             name: acc.name,
             accountClass: acc.accountClass,
             shareScope: acc.shareScope,
+            bankGroupKey: acc.bankGroupKey,
           });
           if (cls === 'cash' || cls === 'online') otherShopCashOnlineTotal += bal;
           else if (cls === 'otherCurrentAsset') otherOtherCurrentAssetTotal += bal;
@@ -446,7 +522,39 @@ export function computeCombinedTotal(
     }
   }
 
-  const bothShopsCashOnlineTotal = ownShopCashOnlineTotal + otherShopCashOnlineTotal;
+  // Bank-group derivation. The other share comes from the linked summary,
+  // or from a locally cached other-share row (optimistic rebalance), which
+  // is fresher than the summary snapshot when present.
+  let bankGroup: BankGroupDerivation | null = null;
+  let ownShopCashOnlineTotal = ownRawCashOnlineTotal;
+  let bothShopsCashOnlineTotal = ownRawCashOnlineTotal + otherShopCashOnlineTotal;
+  if (isAdmin && ownGroupAccount) {
+    const ownShare = Math.round(Number(ownGroupAccount.balance) || 0);
+    const isTotalHost = isBankGroupTotalHost(ownGroupAccount, ownShopId);
+    const otherShare = cachedOtherGroupAccount
+      ? Math.round(Number(cachedOtherGroupAccount.balance) || 0)
+      : summaryOtherGroup?.balance;
+    if (otherShare != null) {
+      bankGroup = {
+        groupKey: String(ownGroupAccount.bankGroupKey),
+        ownShare,
+        otherShare,
+        total: ownShare + otherShare,
+        otherShopName: summaryOtherGroup?.shopName ?? 'Other shop',
+        isTotalHost,
+      };
+      if (isTotalHost) {
+        ownShopCashOnlineTotal = ownRawCashOnlineTotal + otherShare;
+        accessibleBanks += otherShare;
+        bothShopsCashOnlineTotal =
+          ownShopCashOnlineTotal + otherShopCashOnlineTotal - otherShare;
+      }
+      // Non-host: own display is the own share only (already in the raw
+      // total) and the host share was excluded from the other display
+      // above, so both-shops is the visible total.
+    }
+  }
+
   return {
     ownCash,
     ownPrimary,
@@ -460,6 +568,7 @@ export function computeCombinedTotal(
     ownCurrentLiabilityTotal,
     otherOtherCurrentAssetTotal,
     otherCurrentLiabilityTotal,
+    bankGroup,
   };
 }
 
@@ -491,7 +600,28 @@ export function summarizeVisibleFinanceView(params: {
   isAdmin: boolean;
 }): VisibleFinanceSummary {
   const { accounts, transactions, linkedSummaries, queueOps = [], shopId, isAdmin } = params;
-  const scopedLinkedSummaries = isAdmin ? [...linkedSummaries] : [];
+  // Display summaries: a non-host shop must never see the host share, even
+  // in a stale pre-SQL17 snapshot, so drop it (and its amount from the
+  // branch cash+online total) before anything renders it. Totals below are
+  // computed from the raw summaries so the derivation stays exact.
+  const scopedLinkedSummaries = isAdmin
+    ? linkedSummaries.map((summary) => {
+        if (!Array.isArray(summary.accounts) || summary.shopId === shopId) return summary;
+        const dropped = summary.accounts.filter((acc) =>
+          isBankGroupAccount(acc) &&
+          String(acc.bankGroupTotalShopId || '') === summary.shopId);
+        if (!dropped.length) return summary;
+        const droppedTotal = dropped.reduce(
+          (sum, acc) => sum + Math.round(Number(acc.balance) || 0), 0);
+        return {
+          ...summary,
+          accounts: summary.accounts.filter((acc) => !dropped.includes(acc)),
+          cashOnlineTotal: summary.cashOnlineTotal == null
+            ? summary.cashOnlineTotal
+            : summary.cashOnlineTotal - droppedTotal,
+        };
+      })
+    : [];
   const seen = new Set<string>();
   const order: Record<string, number> = { shopCash: 0, primaryOnline: 1, secondaryBank: 2 };
 
@@ -499,6 +629,9 @@ export function summarizeVisibleFinanceView(params: {
     ? accounts
         .filter((acc) => {
           if (seen.has(acc.id) || !canSeeFinanceAccount(acc, shopId, isAdmin)) return false;
+          // The other shop's bank-group share is summary-context data only:
+          // never a card, history filter option or selector row here.
+          if (isBankGroupAccount(acc) && acc.ownerShopId !== shopId) return false;
           seen.add(acc.id);
           return true;
         })
@@ -527,7 +660,7 @@ export function summarizeVisibleFinanceView(params: {
 
   const visibleIds = new Set(visibleAccounts.map((a) => a.id));
   const visibleTxs = transactions.filter((tx) => visibleIds.has(tx.accountId));
-  const combinedTotals = computeCombinedTotal(activeAccounts, scopedLinkedSummaries, shopId, isAdmin);
+  const combinedTotals = computeCombinedTotal(accounts, isAdmin ? linkedSummaries : [], shopId, isAdmin);
   const mismatches = reconcileFinanceAccounts(activeAccounts, visibleTxs, queueOps);
 
   return {
@@ -843,6 +976,8 @@ export async function transferFundsInStore(
     notes?: string | null;
     occurredAt?: string;
     actor: ActorMeta;
+    /** Other bank-group share from the linked summary, not cached in Dexie. */
+    toAccountSnapshot?: FinanceAccountRow;
   },
   store: FinanceLocalStore,
 ): Promise<{ transferId: string; queueId: number }> {
@@ -860,14 +995,28 @@ export async function transferFundsInStore(
 
   let queueId = 0;
   await store.runTransaction(async () => {
-    const [fromAcc, toAcc] = await store.getAccounts([params.fromAccountId, params.toAccountId]);
+    const [fromAcc, cachedToAcc] = await store.getAccounts([params.fromAccountId, params.toAccountId]);
     if (!fromAcc || fromAcc.isArchived) throw new Error('Source account not found or archived.');
+    let toAcc = cachedToAcc;
+    if (!toAcc && params.toAccountSnapshot && params.toAccountSnapshot.id === params.toAccountId) {
+      // Cache the other share so the optimistic ledger/balance update and
+      // rollback have a row; finance sync purges it once the server state
+      // (which does not return the other share) is pulled again.
+      toAcc = params.toAccountSnapshot;
+      await store.putAccounts([toAcc]);
+    }
     if (!toAcc || toAcc.isArchived) throw new Error('Destination account not found or archived.');
     const isAdmin = params.actor.actorRole === 'admin';
     if (!canWriteFinanceAccount(fromAcc, params.shopId, isAdmin)) {
       throw new Error('You cannot transfer from the selected source account.');
     }
-    if (!canWriteFinanceAccount(toAcc, params.shopId, isAdmin)) {
+    // Rebalancing exception: the destination may be the other share of the
+    // same bank group. Every other write stays own-share only.
+    const isGroupRebalance = isAdmin &&
+      isBankGroupAccount(fromAcc) && isBankGroupAccount(toAcc) &&
+      String(fromAcc.bankGroupKey) === String(toAcc.bankGroupKey) &&
+      fromAcc.ownerShopId === params.shopId && toAcc.ownerShopId !== params.shopId;
+    if (!canWriteFinanceAccount(toAcc, params.shopId, isAdmin) && !isGroupRebalance) {
       throw new Error('You cannot transfer to the selected destination account.');
     }
     const available = Math.round(Number(fromAcc.balance) || 0);

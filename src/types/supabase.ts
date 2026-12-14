@@ -384,6 +384,7 @@ export type Database = {
           vendorId: string | null
           allowanceUsageId?: string | null
           cashReconciliationId?: string | null
+          creditWaiverId?: string | null
           customerCashExchangeId?: string | null
           shopId: string
           updatedAt: string | null
@@ -403,6 +404,7 @@ export type Database = {
           vendorId?: string | null
           allowanceUsageId?: string | null
           cashReconciliationId?: string | null
+          creditWaiverId?: string | null
           customerCashExchangeId?: string | null
           shopId: string
           updatedAt?: string | null
@@ -422,6 +424,7 @@ export type Database = {
           vendorId?: string | null
           allowanceUsageId?: string | null
           cashReconciliationId?: string | null
+          creditWaiverId?: string | null
           customerCashExchangeId?: string | null
           shopId?: string
           updatedAt?: string | null
@@ -434,6 +437,8 @@ export type Database = {
           accountClass?: string | null
           accountNumber: string | null
           counterpartyShopId?: string | null
+          bankGroupKey?: string | null
+          bankGroupTotalShopId?: string | null
           archivedAt: string | null
           balance: number
           bankName: string | null
@@ -453,6 +458,8 @@ export type Database = {
           accountClass?: string | null
           accountNumber?: string | null
           counterpartyShopId?: string | null
+          bankGroupKey?: string | null
+          bankGroupTotalShopId?: string | null
           archivedAt?: string | null
           balance?: number
           bankName?: string | null
@@ -472,6 +479,8 @@ export type Database = {
           accountClass?: string | null
           accountNumber?: string | null
           counterpartyShopId?: string | null
+          bankGroupKey?: string | null
+          bankGroupTotalShopId?: string | null
           archivedAt?: string | null
           balance?: number
           bankName?: string | null
@@ -1292,6 +1301,48 @@ export type Database = {
         Update: { [key: string]: Json }
         Relationships: []
       }
+      credit_waivers: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
+        Relationships: []
+      }
+      balance_sheet_partners: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
+        Relationships: []
+      }
+      balance_sheet_opening_entries: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
+        Relationships: []
+      }
+      chart_of_accounts: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
+        Relationships: []
+      }
+      coa_mappings: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
+        Relationships: []
+      }
+      liability_payments: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
+        Relationships: []
+      }
+      liability_charges: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
+        Relationships: []
+      }
       utility_meters: {
         Row: {
           actorName: string | null
@@ -1613,6 +1664,19 @@ export type Database = {
           p_delete_sale: boolean
           p_inventory_logs: Json
           p_product_updates: Json
+          p_sale_id: string
+          p_shop_id: string
+        }
+        Returns: Json
+      }
+      edit_sale_receipt: {
+        Args: {
+          p_bottle_updates: Json
+          p_edit_id: string
+          p_expected_updated_at: string | null
+          p_inventory_logs: Json
+          p_product_updates: Json
+          p_sale_data: Json
           p_sale_id: string
           p_shop_id: string
         }

@@ -67,20 +67,43 @@ export const RERUN_UNSAFE = new Map([
   // alone would silently put back stock-only transfers.
   ['20261012200000_shop_links_and_transfers.sql', 'it would undo Muse SQL 10 preview_transfer/transfer_stock receivable/payable valuation'],
   // Muse SQL 10 also replaces get_linked_shops_finance_summary to include
-  // counterpartyShopId; SQL 9 alone would remove that field.
-  ['20261212090000_muse_finance_account_classes.sql', 'it would undo Muse SQL 10 linked-summary counterpartyShopId'],
+  // counterpartyShopId; SQL 9 alone would remove that field. Muse SQL 17
+  // also relies on its class guard / summary / policies / write gate
+  // being superseded: SQL 9 alone would drop the bank-group forcing,
+  // the host-share summary filter and the owner-only protections.
+  ['20261212090000_muse_finance_account_classes.sql', 'it would undo Muse SQL 10 linked-summary counterpartyShopId, Muse SQL 13 owner-only guards and Muse SQL 17 Askari bank-group forcing/host-share filter'],
   // Muse SQL 13 adds accessScope to the linked summary and owner-only
   // guards to Account Reconciliation. Re-running SQL 10 or SQL 11 alone
   // would silently downgrade those (cashier could see/use Askari again).
-  ['20261212100000_muse_stock_transfer_receivable_payable.sql', 'it would undo Muse SQL 13 linked-summary accessScope'],
-  ['20261212110000_muse_day_end_cash_reconciliation.sql', 'it would undo Muse SQL 13 owner-only Account Reconciliation guards/list'],
+  // Muse SQL 17 adds the bank-group fields and the host-share filter to
+  // the same summary/recon lists: SQL 10/11 alone would leak the
+  // Hostelcity Askari share (row and total) into Barakahu again.
+  ['20261212100000_muse_stock_transfer_receivable_payable.sql', 'it would undo Muse SQL 13 linked-summary accessScope and Muse SQL 17 bank-group host-share filter/fields'],
+  ['20261212110000_muse_day_end_cash_reconciliation.sql', 'it would undo Muse SQL 13 owner-only Account Reconciliation guards/list and Muse SQL 17 bank-group recon fields'],
   // Muse SQL 14 adds custom overuse charge mode/rates to allowance
   // recalculation/record/verify/combined. SQL 12 alone would restore
   // sale-price-only charging.
   ['20261212120000_muse_allowance_overuse_charge.sql', 'it would undo Muse SQL 14 custom overuse charge mode/rates'],
   // Muse SQL 15 adds fundAddition reference type + fundsAdded breakdown.
-  // SQL 11/13 alone would remove those.
-  ['20261212130000_muse_admin_only_finance_accounts.sql', 'it would undo Muse SQL 15 fundsAdded breakdown/reference type'],
+  // SQL 11/13 alone would remove those. Muse SQL 17 replaces the same
+  // class guard, update_finance_account_v3, linked summary and recon
+  // list with bank-group versions: SQL 13 alone would drop the group
+  // edit lock/forcing and leak the Hostelcity Askari share into
+  // Barakahu's summary accounts and cash+online total again.
+  ['20261212130000_muse_admin_only_finance_accounts.sql', 'it would undo Muse SQL 15 fundsAdded breakdown/reference type and Muse SQL 17 Askari bank-group lock/forcing/host-share filter'],
+  // Muse SQL 16 replaces process_checkout/process_reversal with
+  // account-choice checkout and per-account reversal. Re-running the
+  // original cash-and-bank file alone would restore the hardcoded
+  // Shop Cash / Primary Online legs, undoing SQL 16 account choice
+  // (and the later finance_check_write_account / policy guards). It also
+  // replaces transfer_funds and the linked summary, so alone it would
+  // undo Muse SQL 17 share-to-share rebalance and the host-share
+  // filter that keeps the Hostelcity Askari share out of Barakahu.
+  ['20261127100000_cash_and_bank_management.sql', 'it would undo Muse SQL 16 account-choice checkout/per-account reversal (hardcoded Shop Cash/Primary Online legs) and Muse SQL 17 bank-group rebalance transfer/host-share filter'],
+  // Muse SQL 18 replaces delete_credit_entry with a version that refuses
+  // waiver ledger rows. SQL 6 alone would let a waiver row be deleted
+  // with wrong-way balance math and a stranded Credit Waiver expense.
+  ['20261212060000_credit_entry_delete.sql', 'it would undo Muse SQL 18 waiver refusal in delete_credit_entry'],
 ]);
 
 /** Every migration in supabase/migrations, in filename (= apply) order. */
