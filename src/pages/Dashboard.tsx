@@ -67,6 +67,7 @@ import { buildDashboardTrend, buildDashboardSaleDetails, computeDashboardFinance
 import { fetchBills, billBalance, fetchInventoryExpenseIds } from '../lib/bills';
 import { computePayables, fetchPayablesData } from '../lib/payables';
 import { PayablesPanel } from '../components/payables/PayablesPanel';
+import { LoansPanel } from '../components/payables/LoansPanel';
 
 // Every row of the selected range is read page by page (the shop has more than 1000 sales).
 // saleDate is set on every sale; saleDateClient is Firestore JSON on old rows.
@@ -300,7 +301,14 @@ const Dashboard: React.FC = () => {
   const customerReceivable = (customers || []).reduce(
     (sum: number, c: any) => sum + Math.max(0, Number(c.creditBalance) || 0), 0,
   );
-  const receivableTotal = financeTotals.receivableAccounts + customerReceivable;
+  // Receivable collections recorded via Add Funds / correction reduce the
+  // receivable asset; the cash/bank leg was already in the account balance,
+  // so this never changes Cash/Online/Askari.
+  const receivableCollected = (payablesData?.fundAdditions || [])
+    .filter((f: any) => f.status === 'posted' && f.sourceType === 'receivableReceived')
+    .reduce((sum: number, f: any) => sum + (Number(f.amount) || 0), 0);
+  const receivableTotal = Math.max(0,
+    financeTotals.receivableAccounts + customerReceivable - receivableCollected);
   const payables = computePayables({
     bills: payablesData?.bills || periodBills,
     financeAccounts: (financeAccountsRaw || []).filter((a: any) => a.ownerShopId === shopId),
@@ -450,7 +458,7 @@ const Dashboard: React.FC = () => {
               { title: 'Cash Total — This Shop', value: financeTotals.cash, detail: 'Own Cash-class accounts only', cls: 'border-l-emerald-500' },
               { title: 'Online Total — This Shop', value: financeTotals.online, detail: bankGroupDerivationText ? `Incl. ${bankGroupDerivationText}` : 'Own Online-class accounts only, incl. Askari share', cls: 'border-l-cyan-500' },
               { title: 'Cash + Online — This Shop', value: financeTotals.cashOnline, detail: bankGroupDerivationText ? `Incl. ${bankGroupDerivationText}` : 'Own accounts only', cls: 'border-l-violet-600' },
-              { title: 'Receivable Total — This Shop', value: receivableTotal, detail: `Inter-shop/other assets ${formatCurrency(financeTotals.receivableAccounts)} + customer credit ${formatCurrency(customerReceivable)}`, cls: 'border-l-amber-500' },
+              { title: 'Receivable Total — This Shop', value: receivableTotal, detail: `Inter-shop/other assets ${formatCurrency(financeTotals.receivableAccounts)} + customer credit ${formatCurrency(customerReceivable)}${receivableCollected ? ` − receivable received ${formatCurrency(receivableCollected)}` : ''}`, cls: 'border-l-amber-500' },
               { title: 'Payable Total — This Shop', value: payableTotal, detail: `Vendor bills ${formatCurrency(payables.byKind.vendorBill)} · loans/people ${formatCurrency(payables.byKind.openingEntry + payables.byKind.coaAccount + payables.byKind.person + payables.byKind.fundAddition)} · inter-shop/current ${formatCurrency(payables.byKind.financeAccount)}${payablesError ? ` · ${payablesError}` : ''}`, cls: 'border-l-rose-500' },
             ].map(card => (
               <div key={card.title} className={cn('glass-card p-5 border-l-4', card.cls)}>
@@ -470,8 +478,12 @@ const Dashboard: React.FC = () => {
           </div>
         )}
         {isAdmin && (
-          <PayablesPanel items={payables.items} total={payableTotal}
-            error={payablesError || vendorPayableError} payHref="/cash" />
+          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px] gap-4 items-start">
+            <PayablesPanel items={payables.items} total={payableTotal}
+              error={payablesError || vendorPayableError} payHref="/cash" />
+            <LoansPanel items={payables.items}
+              error={payablesError || vendorPayableError} payHref="/cash" />
+          </div>
         )}
       </div>
 

@@ -96,3 +96,72 @@ export async function deleteFundAddition(id: string, shopId: string, reason: str
   if (error) throw rpcError(error, 'Could not delete added funds');
   return data as { status: string };
 }
+
+export interface FundReclassification {
+  id: string;
+  shopId: string;
+  fundAdditionId: string;
+  fromSourceType: FundSourceType;
+  toSourceType: FundSourceType;
+  receivableType: 'customer' | 'interShop' | 'other' | null;
+  counterpartyName: string | null;
+  amount: number;
+  accountId: string | null;
+  accountName: string | null;
+  reason: string;
+  status: 'posted' | 'reversed';
+  actorName: string | null;
+  createdAt: string;
+}
+
+/**
+ * Non-cash correction Loan Received <-> Receivable Received (Muse SQL 20).
+ * The cash/bank leg already posted stays exactly as-is: no finance
+ * transaction is created and Cash/Online/Askari balances do not move.
+ */
+export async function reclassifyFundAddition(input: {
+  id: string; shopId: string; fundAdditionId: string;
+  newSourceType: 'receivableReceived' | 'loanReceived';
+  reason: string;
+  receivableType?: 'customer' | 'interShop' | 'other';
+  counterpartyName?: string;
+}) {
+  const { data, error } = await (supabase as any).rpc('reclassify_fund_addition', {
+    p_id: input.id,
+    p_shop_id: input.shopId,
+    p_fund_addition_id: input.fundAdditionId,
+    p_new_source_type: input.newSourceType,
+    p_reason: input.reason.trim(),
+    p_receivable_type: input.receivableType || null,
+    p_counterparty_name: input.counterpartyName?.trim() || null,
+  });
+  if (error) throw rpcError(error, 'Could not correct fund classification');
+  return data as {
+    status: string; fundAddition: FundAddition;
+    reclassification?: FundReclassification;
+    accountBalanceBefore?: number; accountBalanceAfter?: number; cashEffect?: number;
+  };
+}
+
+export async function reverseFundReclassification(id: string, shopId: string, reason: string) {
+  const { data, error } = await (supabase as any).rpc('reverse_fund_reclassification', {
+    p_id: id, p_shop_id: shopId, p_reason: reason.trim() || null,
+  });
+  if (error) throw rpcError(error, 'Could not reverse fund correction');
+  return data as { status: string; fundAddition: FundAddition; reclassification?: FundReclassification };
+}
+
+export async function fetchFundReclassifications(shopId: string, limit = 100): Promise<FundReclassification[]> {
+  const { data, error } = await (supabase as any)
+    .from('fund_addition_reclassifications')
+    .select('*')
+    .eq('shopId', shopId)
+    .order('createdAt', { ascending: false })
+    .limit(limit);
+  if (error) {
+    // SQL 20 not run yet: history is simply empty, Add Funds still works.
+    if (/fund_addition_reclassifications|schema cache|does not exist/i.test(error.message || '')) return [];
+    throw rpcError(error, 'Could not load fund corrections');
+  }
+  return (data ?? []) as FundReclassification[];
+}

@@ -1307,6 +1307,12 @@ export type Database = {
         Update: { [key: string]: Json }
         Relationships: []
       }
+      fund_addition_reclassifications: {
+        Row: { [key: string]: Json }
+        Insert: { [key: string]: Json }
+        Update: { [key: string]: Json }
+        Relationships: []
+      }
       balance_sheet_partners: {
         Row: { [key: string]: Json }
         Insert: { [key: string]: Json }
@@ -1943,6 +1949,18 @@ export type Database = {
         Returns: Json
       }
       delete_cash_reconciliation: {
+        Args: { p_id: string; p_reason?: string | null; p_shop_id: string }
+        Returns: Json
+      }
+      reclassify_fund_addition: {
+        Args: {
+          p_counterparty_name?: string | null; p_fund_addition_id: string;
+          p_id: string; p_new_source_type: string; p_reason: string;
+          p_receivable_type?: string | null; p_shop_id: string
+        }
+        Returns: Json
+      }
+      reverse_fund_reclassification: {
         Args: { p_id: string; p_reason?: string | null; p_shop_id: string }
         Returns: Json
       }

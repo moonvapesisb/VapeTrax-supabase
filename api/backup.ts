@@ -19,6 +19,7 @@ const TABLES = [
   'credit_waivers', 'balance_sheet_partners',
   'balance_sheet_opening_entries', 'chart_of_accounts', 'coa_mappings',
   'liability_payments', 'liability_charges',
+  'fund_additions', 'fund_addition_reclassifications',
 ];
 
 function tokenOk(given: string, expected: string): boolean {

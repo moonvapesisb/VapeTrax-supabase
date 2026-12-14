@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { 
   FileText, 
   Download, 
@@ -9,7 +10,9 @@ import {
   ChevronRight,
   Printer,
   Share2,
-  Table as TableIcon
+  Table as TableIcon,
+  Star,
+  ArrowLeft
 } from 'lucide-react';
 import { useDateRangeRows, DateRangeQuery } from '../hooks/useDashboardAggregations';
 import { useData } from '../contexts/DataContext';
@@ -24,7 +27,14 @@ import { DeadLevelReport } from '../components/reports/DeadLevelReport';
 import { CustomerLedger } from '../components/reports/CustomerLedger';
 import { ProfitLossReport } from '../components/reports/ProfitLossReport';
 import { ProductDetailReport, type ProductSummaryExportRow } from '../components/reports/ProductDetailReport';
-import { BalanceSheetReport, ChartOfAccountsReport } from '../components/reports/BalanceSheetReport';
+import { BalanceSheetReport } from '../components/reports/BalanceSheetReport';
+import { ChartOfAccountsManager } from '../components/coa/ChartOfAccountsManager';
+import { CashFlowReport } from '../components/reports/CashFlowReport';
+import {
+  REPORT_CATALOGUE, REPORT_FAVORITES_KEY, REPORT_RECENT_KEY, groupReports,
+  pushRecent, readStoredIds, searchReports, toggleFavorite, visibleReports,
+  writeStoredIds, type ReportDef,
+} from '../lib/reportsCenter';
 import { pakistanMonthRange, type ProfitLossStatementLine } from '../lib/profitLoss';
 
 // Reports read exactly the chosen dates, page by page, with no fixed window.
@@ -53,7 +63,44 @@ const DetailedReports: React.FC = () => {
     useDateRangeRows<any>(shopId, generated ? REPORT_EXPENSES : null, generated?.start ?? null, generated?.end ?? null);
   const loadError = salesError || expensesError;
 
-  const [reportType, setReportType] = useState('sales');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialReport = searchParams.get('report');
+  const [reportType, setReportType] = useState(
+    initialReport && REPORT_CATALOGUE.some(r => r.id === initialReport) ? initialReport : 'home');
+  const [reportSearch, setReportSearch] = useState('');
+  const [favorites, setFavorites] = useState<string[]>(() => readStoredIds(REPORT_FAVORITES_KEY));
+  const [recent, setRecent] = useState<string[]>(() => readStoredIds(REPORT_RECENT_KEY));
+  const isAdmin = userRole === 'admin';
+  const catalogue = useMemo(() => searchReports(visibleReports(isAdmin), reportSearch), [isAdmin, reportSearch]);
+  const openReport = useCallback((id: string) => {
+    setReportType(id);
+    setSearchParams(id === 'home' ? {} : { report: id }, { replace: false });
+    if (id !== 'home') {
+      setRecent(prev => { const next = pushRecent(prev, id); writeStoredIds(REPORT_RECENT_KEY, next); return next; });
+    }
+  }, [setSearchParams]);
+  useEffect(() => {
+    const fromUrl = searchParams.get('report');
+    if (fromUrl && REPORT_CATALOGUE.some(r => r.id === fromUrl)) setReportType(fromUrl);
+    else if (!fromUrl) setReportType('home');
+  }, [searchParams]);
+  const toggleFav = (id: string) => setFavorites(prev => {
+    const next = toggleFavorite(prev, id); writeStoredIds(REPORT_FAVORITES_KEY, next); return next;
+  });
+  const reportCard = (r: ReportDef) => (
+    <div key={r.id} className="glass-card p-5 flex gap-3 hover:border-emerald-300 transition-colors">
+      <button type="button" className="flex-1 text-left" onClick={() => openReport(r.id)}>
+        <span className="font-black text-slate-900">{r.name}</span>
+        <span className="block text-xs text-slate-500 mt-1">{r.description}</span>
+        <span className="block text-[10px] font-bold uppercase tracking-widest text-emerald-700 mt-2">{r.category}</span>
+      </button>
+      <button type="button" aria-label={`${favorites.includes(r.id) ? 'Remove' : 'Add'} ${r.name} ${favorites.includes(r.id) ? 'from' : 'to'} favorites`}
+        aria-pressed={favorites.includes(r.id)} onClick={() => toggleFav(r.id)}
+        className={favorites.includes(r.id) ? 'text-amber-500' : 'text-slate-300 hover:text-amber-500'}>
+        <Star size={20} fill={favorites.includes(r.id) ? 'currentColor' : 'none'} />
+      </button>
+    </div>
+  );
   const [profitLossExportLines, setProfitLossExportLines] = useState<ProfitLossStatementLine[] | null>(null);
   const handleProfitLossExportLines = useCallback((lines: ProfitLossStatementLine[] | null) => {
     setProfitLossExportLines(lines);
@@ -190,8 +237,14 @@ const DetailedReports: React.FC = () => {
             <FileText size={24} />
           </div>
           <div>
-            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Detailed Reports</h1>
-            <p className="text-slate-500 text-sm">Generate and export comprehensive reports for auditing and accounting</p>
+            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+              {reportType === 'home' ? 'Reports' : REPORT_CATALOGUE.find(r => r.id === reportType)?.name || 'Detailed Reports'}
+            </h1>
+            <p className="text-slate-500 text-sm">
+              {reportType === 'home'
+                ? 'Search and run every report — Business overview, Sales, Expenses, Inventory, Customers and Finance'
+                : 'Detailed Reports · click Reports to search all reports'}
+            </p>
           </div>
         </div>
         <div className="flex items-center gap-3">
@@ -210,15 +263,67 @@ const DetailedReports: React.FC = () => {
         </div>
       </header>
 
+      {reportType !== 'home' && (
+        <button type="button" onClick={() => openReport('home')}
+          className="inline-flex items-center gap-2 text-sm font-bold text-emerald-700 hover:underline">
+          <ArrowLeft size={16} /> All reports
+        </button>
+      )}
+      {reportType === 'home' && (
+        <div className="space-y-8">
+          <label className="relative block max-w-xl">
+            <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input aria-label="Search reports" value={reportSearch}
+              onChange={e => setReportSearch(e.target.value)}
+              placeholder="Search reports — try balance, cash flow, vendor, stock…"
+              className="w-full pl-11 pr-4 py-3 bg-white border border-slate-300 rounded-full text-sm focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 outline-none" />
+          </label>
+          {!reportSearch && favorites.length > 0 && (
+            <section className="space-y-3">
+              <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                <Star size={18} className="text-amber-500" fill="currentColor" /> Favorites
+              </h2>
+              <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {visibleReports(isAdmin).filter(r => favorites.includes(r.id)).map(reportCard)}
+              </div>
+            </section>
+          )}
+          {!reportSearch && recent.length > 0 && (
+            <section className="space-y-3">
+              <h2 className="text-lg font-black text-slate-900">Recently viewed</h2>
+              <div className="flex flex-wrap gap-2">
+                {recent.map(id => visibleReports(isAdmin).find(r => r.id === id)).filter(Boolean).map((r: any) => (
+                  <button key={r.id} type="button" onClick={() => openReport(r.id)}
+                    className="px-4 py-2 rounded-full bg-white border border-slate-300 text-sm font-bold text-slate-700 hover:border-emerald-500 hover:text-emerald-700">
+                    {r.name}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+          {groupReports(catalogue).map(group => (
+            <section key={group.category} className="space-y-3">
+              <h2 className="text-lg font-black text-slate-900">{group.category}</h2>
+              <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">{group.reports.map(reportCard)}</div>
+            </section>
+          ))}
+          {!catalogue.length && (
+            <div className="glass-card p-12 text-center text-sm text-slate-400">
+              No reports match “{reportSearch}”. Try balance, sales, vendor, stock or customer.
+            </div>
+          )}
+        </div>
+      )}
       {/* Report Configuration */}
+      {['profit & loss', 'product detail', 'sales', 'expenses'].includes(reportType) && (
       <div className="glass-card p-8 flex flex-col md:flex-row gap-8">
         <div className="flex-1 space-y-3">
           <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Report Type</label>
           <div className="flex flex-wrap bg-slate-50 border border-slate-100 rounded-xl p-1">
-            {['profit & loss', 'product detail', 'sales', 'expenses', 'vendor ledger', 'customer ledger', 'stock / dead level', ...(userRole === 'admin' ? ['balance sheet', 'chart of accounts'] : [])].map((type) => (
+            {['profit & loss', 'product detail', 'sales', 'expenses'].map((type) => (
               <button
                 key={type}
-                onClick={() => setReportType(type)}
+                onClick={() => openReport(type)}
                 className={cn(
                   "flex-1 px-4 py-2 text-[10px] font-bold uppercase tracking-widest rounded-lg transition-all",
                   reportType === type 
@@ -285,8 +390,10 @@ const DetailedReports: React.FC = () => {
         </div>
       </div>
 
+      )}
       {reportType === 'balance sheet' && userRole === 'admin' && <BalanceSheetReport />}
-      {reportType === 'chart of accounts' && userRole === 'admin' && <ChartOfAccountsReport />}
+      {reportType === 'chart of accounts' && userRole === 'admin' && <ChartOfAccountsManager mode="report" />}
+      {reportType === 'cash flow' && userRole === 'admin' && <CashFlowReport />}
       {reportType === 'vendor ledger' && <VendorLedger shopId={shopId} />}
       {reportType === 'stock / dead level' && <DeadLevelReport shopId={shopId} isAdmin={userRole === 'admin'} />}
       {reportType === 'customer ledger' && <CustomerLedger shopId={shopId} isAdmin={userRole === 'admin'} />}
@@ -315,7 +422,7 @@ const DetailedReports: React.FC = () => {
         />
       )}
 
-      {!['vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts'].includes(reportType) && !hasSearched && (
+      {!['vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && !hasSearched && (
         <div className="glass-card p-16 text-center">
           <div className="w-16 h-16 rounded-full bg-violet-50 flex items-center justify-center mx-auto mb-4">
             <Search className="text-violet-300" size={32} />
@@ -324,7 +431,7 @@ const DetailedReports: React.FC = () => {
         </div>
       )}
 
-      {!['vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts'].includes(reportType) && hasSearched && loadError && (
+      {!['vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && hasSearched && loadError && (
         <div role="alert" className="glass-card p-6 border-l-4 border-l-red-500">
           <p className="text-sm font-bold text-red-600">The report could not be loaded completely, so it is not shown.</p>
           <p className="text-xs text-slate-500 mt-1">{loadError.message} Click Generate to try again.</p>
@@ -332,7 +439,7 @@ const DetailedReports: React.FC = () => {
       )}
 
       {/* Report Summary Cards */}
-      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts'].includes(reportType) && (
+      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="glass-card p-6">
             <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Total Entries</p>
@@ -354,7 +461,7 @@ const DetailedReports: React.FC = () => {
       )}
 
       {/* Report Table */}
-      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts'].includes(reportType) && (
+      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && (
         <div className="glass-card overflow-hidden">
           <div className="px-8 py-6 border-b border-slate-100 flex items-center justify-between">
             <h3 className="text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2">

@@ -66,9 +66,10 @@ import { cn, formatCurrency } from '../lib/utils';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
 import {
   createFundAddition, deleteFundAddition, fetchFundAdditions, filterFundAdditions,
-  FUND_SOURCE_LABELS, FUND_SOURCE_OPTIONS, fundAccountingTreatment,
-  reverseFundAddition, updateFundAddition, validateFundAddition,
-  type FundAddition, type FundSourceType,
+  fetchFundReclassifications, FUND_SOURCE_LABELS, FUND_SOURCE_OPTIONS,
+  fundAccountingTreatment, reclassifyFundAddition, reverseFundAddition,
+  reverseFundReclassification, updateFundAddition, validateFundAddition,
+  type FundAddition, type FundReclassification, type FundSourceType,
 } from '../lib/fundAdditions';
 import { syncFinanceFromCloud } from '../lib/sync';
 import {
@@ -90,6 +91,7 @@ type ModalState =
   | { kind: 'payout'; accountId?: string }
   | { kind: 'addFunds'; accountId?: string; editing?: FundAddition }
   | { kind: 'payLiability'; item?: PayableItem; editing?: LiabilityPayment }
+  | { kind: 'reclassifyFund'; fund: FundAddition }
   | { kind: 'reverseTx'; tx: FinanceTransactionRow };
 
 const ManageCash: React.FC = () => {
@@ -111,6 +113,7 @@ const ManageCash: React.FC = () => {
   const [fundStatusFilter, setFundStatusFilter] = useState('all');
   const [fundSearch, setFundSearch] = useState('');
   const [fundReload, setFundReload] = useState(0);
+  const [fundReclassifications, setFundReclassifications] = useState<FundReclassification[]>([]);
   const [payablesData, setPayablesData] = useState<any>(null);
   const [payablesError, setPayablesError] = useState('');
   const [payablesReload, setPayablesReload] = useState(0);
@@ -128,6 +131,9 @@ const ManageCash: React.FC = () => {
     fetchFundAdditions(shopId)
       .then((rows) => { if (!cancelled) setFundAdditions(rows); })
       .catch(() => { if (!cancelled) setFundAdditions([]); });
+    fetchFundReclassifications(shopId)
+      .then((rows) => { if (!cancelled) setFundReclassifications(rows); })
+      .catch(() => { if (!cancelled) setFundReclassifications([]); });
     return () => { cancelled = true; };
   }, [shopId, isAdmin, fundReload]);
 
@@ -909,6 +915,13 @@ const ManageCash: React.FC = () => {
                           <>
                             <button className="px-2 py-1 rounded-lg text-xs font-bold bg-violet-50 text-violet-700 mr-1"
                               onClick={() => setModal({ kind: 'addFunds', accountId: f.accountId, editing: f })}>Edit</button>
+                            {['loanReceived', 'receivableReceived'].includes(f.sourceType) && (
+                              <button className="px-2 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 mr-1"
+                                title="Non-cash correction: bank/cash balance unchanged"
+                                onClick={() => setModal({ kind: 'reclassifyFund', fund: f })}>
+                                {f.sourceType === 'loanReceived' ? 'Correct to Receivable' : 'Correct to Loan'}
+                              </button>
+                            )}
                             <button className="px-2 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 mr-1"
                               onClick={async () => {
                                 const reason = window.prompt('Reason for reversing these funds?') || '';
@@ -932,6 +945,39 @@ const ManageCash: React.FC = () => {
                 </tbody>
               </table>
             </div>
+          </div>
+        </section>
+      )}
+
+      {isAdmin && fundReclassifications.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-lg font-bold text-slate-900 px-1">Fund Classification Corrections</h2>
+          <div className="glass-card divide-y divide-slate-100">
+            {fundReclassifications.map((r) => (
+              <div key={r.id} className="px-5 py-3.5 flex flex-wrap items-center gap-3 text-sm">
+                <div className="flex-1 min-w-[240px]">
+                  <p className="font-bold text-slate-900">
+                    {FUND_SOURCE_LABELS[r.fromSourceType]} → {FUND_SOURCE_LABELS[r.toSourceType]}
+                    {' · '}{formatCurrency(r.amount)}
+                    {r.counterpartyName ? ` · ${r.counterpartyName}` : ''}
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    {r.accountName || r.accountId} · {r.reason} · non-cash, bank/cash unchanged
+                    {r.receivableType ? ` · receivable: ${r.receivableType}` : ''} · {r.status}
+                  </p>
+                </div>
+                {r.status === 'posted' && (
+                  <button className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-50 text-amber-700"
+                    onClick={async () => {
+                      try {
+                        await reverseFundReclassification(r.id, shopId, 'correction undone from Manage Cash');
+                        setFundReload((v) => v + 1); setPayablesReload((v) => v + 1);
+                        toast.success('Correction reversed — bank/cash unchanged');
+                      } catch (e) { toast.error(friendlyError(e, 'Could not reverse correction.')); }
+                    }}>Reverse correction</button>
+                )}
+              </div>
+            ))}
           </div>
         </section>
       )}
@@ -1176,6 +1222,17 @@ const ManageCash: React.FC = () => {
           editing={modal.editing}
           onClose={() => setModal({ kind: 'none' })}
           onSaved={() => { setFundReload((v) => v + 1); void syncFinanceFromCloud(shopId); }}
+        />
+      )}
+      {modal.kind === 'reclassifyFund' && isAdmin && (
+        <ReclassifyFundModal
+          shopId={shopId}
+          fund={modal.fund}
+          onClose={() => setModal({ kind: 'none' })}
+          onSaved={() => {
+            setFundReload((v) => v + 1); setPayablesReload((v) => v + 1);
+            void syncFinanceFromCloud(shopId);
+          }}
         />
       )}
       {modal.kind === 'payLiability' && isAdmin && (
@@ -1904,6 +1961,78 @@ const AddFundsModal: React.FC<{
           <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl bg-slate-100 font-bold text-xs uppercase text-slate-600">Cancel</button>
           <button type="submit" disabled={saving || !accountId} className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-xs uppercase disabled:opacity-50">
             {saving ? 'Saving...' : editing ? 'Save Funds' : 'Add Funds'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+};
+
+const ReclassifyFundModal: React.FC<{
+  shopId: string; fund: FundAddition; onClose: () => void; onSaved: () => void;
+}> = ({ shopId, fund, onClose, onSaved }) => {
+  const toReceivable = fund.sourceType === 'loanReceived';
+  const [receivableType, setReceivableType] = useState<'customer' | 'interShop' | 'other'>('other');
+  const [counterpartyName, setCounterpartyName] = useState(fund.sourceName || '');
+  const [reason, setReason] = useState(toReceivable
+    ? 'This was a receivable received, not a loan'
+    : 'This was a loan received, not a receivable');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const inputCls = 'mt-1 w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm';
+  const labelCls = 'text-xs font-bold uppercase tracking-wider text-slate-500';
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reason.trim()) { setError('A reason is required.'); return; }
+    setSaving(true); setError('');
+    try {
+      const result = await reclassifyFundAddition({
+        id: newFinanceId(), shopId, fundAdditionId: fund.id,
+        newSourceType: toReceivable ? 'receivableReceived' : 'loanReceived',
+        reason, receivableType: toReceivable ? receivableType : undefined,
+        counterpartyName,
+      });
+      toast.success(result.cashEffect === 0
+        ? 'Corrected — bank/cash balance unchanged'
+        : 'Fund classification corrected');
+      onSaved(); onClose();
+    } catch (err: unknown) {
+      setError(friendlyError(err, 'Could not correct this entry. Run Muse SQL 20 first.'));
+    } finally { setSaving(false); }
+  };
+  return (
+    <ModalShell title={toReceivable ? 'Correct Loan → Receivable Received' : 'Correct Receivable → Loan Received'} onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-1">
+          <p className="font-bold text-emerald-900">
+            {formatCurrency(fund.amount)} · {fund.sourceName || 'Source not named'} · {fund.accountName || fund.accountId}
+          </p>
+          <p className="text-emerald-800">
+            Non-cash reclassification only. The money already received stays in the same
+            account — Cash, Online and Askari balances will not change, and no new
+            finance transaction is created.
+            {toReceivable
+              ? ' The amount leaves Loans/Payables and reduces receivables instead.'
+              : ' The amount leaves receivable collections and becomes a loan payable again.'}
+          </p>
+        </div>
+        {toReceivable && (
+          <div><label className={labelCls}>Receivable Type</label>
+            <select value={receivableType} onChange={(e) => setReceivableType(e.target.value as any)} className={inputCls}>
+              <option value="customer">Customer receivable</option>
+              <option value="interShop">Inter-shop receivable</option>
+              <option value="other">Other receivable</option>
+            </select></div>
+        )}
+        <div><label className={labelCls}>Counterparty / Person</label>
+          <input value={counterpartyName} onChange={(e) => setCounterpartyName(e.target.value)} className={inputCls} /></div>
+        <div><label className={labelCls}>Reason (required)</label>
+          <textarea required value={reason} onChange={(e) => setReason(e.target.value)} className={inputCls} /></div>
+        {error && <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm text-rose-900">{error}</div>}
+        <div className="flex gap-2 pt-2">
+          <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl bg-slate-100 font-bold text-xs uppercase text-slate-600">Cancel</button>
+          <button type="submit" disabled={saving} className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-xs uppercase disabled:opacity-50">
+            {saving ? 'Correcting...' : 'Confirm Correction'}
           </button>
         </div>
       </form>

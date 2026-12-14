@@ -30,6 +30,10 @@ export interface PayableItem {
   overdue: boolean;
   adminOnly: boolean;
   interShop: boolean;
+  /** Person/lender owed, when known. */
+  person?: string;
+  /** Term loan / loan received (dashboard Loans list). */
+  isLoan?: boolean;
   entries: PayableLedgerEntry[];
 }
 
@@ -173,6 +177,8 @@ export function computePayables(input: PayablesInput): {
       dueDate: null, startDate: e.openingDate, ageDays: age(e.openingDate, today),
       overdue: false, adminOnly: true,
       interShop: e.accountType.includes('interShop'),
+      person: e.counterpartyName || undefined,
+      isLoan: e.accountType === 'loanPayable',
       entries: finish([
         ...(Array.isArray(e.ledgerEntries) && e.ledgerEntries.length
           ? [
@@ -219,6 +225,8 @@ export function computePayables(input: PayablesInput): {
       originalAmount: round2(num(f.amount)+chargedFor('fundAddition',f.id)), paidAmount: paid,
       dueDate: null, startDate: start, ageDays: age(start, today),
       overdue: false, adminOnly: true, interShop: false,
+      person: f.sourceName || undefined,
+      isLoan: f.sourceType === 'loanReceived',
       entries: finish([
         { id: `fund:${f.id}`, date: f.occurredAt, description: 'Funds received creating liability', detail: [f.accountName, f.reference, f.note].filter(Boolean).join(' · '), amount: round2(num(f.amount)) },
         ...chargeEntries('fundAddition', f.id),
@@ -268,6 +276,8 @@ export function computePayables(input: PayablesInput): {
       dueDate: null, startDate: day(list[0].chargeDate),
       ageDays: age(day(list[0].chargeDate),today), overdue:false,
       adminOnly:true, interShop:false,
+      person: kind === 'person' ? targetId : (coa?.counterpartyName || undefined),
+      isLoan: /loan/i.test(`${list[0].sourceLabel || ''} ${coa?.name || ''} ${coa?.accountClass || ''}`),
       entries: finish([
         ...(base ? [{id:`coa-opening:${targetId}`,date:null,description:'COA opening balance',detail:coa?.code||'',amount:round2(base)}] : []),
         ...chargeEntries(kind,targetId), ...paymentEntries(kind,targetId),

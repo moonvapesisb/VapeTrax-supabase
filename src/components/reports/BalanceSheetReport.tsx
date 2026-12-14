@@ -15,6 +15,7 @@ import {
   upsertBalanceSheetOpeningEntry, upsertBalanceSheetPartner, upsertChartAccount,
   upsertCoaMapping, type BalanceSheetBundle, type BalanceSheetLine,
 } from '../../lib/balanceSheet';
+import { BalanceSheetImportError, runBalanceSheetDraftImport } from '../../lib/balanceSheetImport';
 
 const todayPk = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date());
 const sections: Array<[string, string]> = [
@@ -38,6 +39,11 @@ export const BalanceSheetReport: React.FC<{ initialTab?: string }> = ({ initialT
   const [selectedLine, setSelectedLine] = useState<BalanceSheetLine | null>(null);
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [draft, setDraft] = useState<any>(null);
+  const [draftImportStep, setDraftImportStep] = useState<'idle' | 'confirm' | 'importing' | 'success' | 'error'>('idle');
+  const [draftImportMessage, setDraftImportMessage] = useState('');
+  const [coaSeedStep, setCoaSeedStep] = useState<'idle' | 'confirm' | 'importing' | 'success' | 'error'>('idle');
+  const [coaSeedMessage, setCoaSeedMessage] = useState('');
+  const [actionMessage, setActionMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [partnerForm, setPartnerForm] = useState<any>({ name: '', sharePercent: '' });
   const [entryForm, setEntryForm] = useState<any>({
     accountCode: '2100', accountName: 'Loans / Amounts Owed',
@@ -90,8 +96,73 @@ export const BalanceSheetReport: React.FC<{ initialTab?: string }> = ({ initialT
   if (!isAdmin) return <div className="glass-card p-6 text-sm text-slate-500">Balance Sheet and Chart of Accounts are owner/admin only.</div>;
 
   const act = async (fn: () => Promise<any>, msg: string) => {
-    try { await fn(); toast.success(msg); await load(); }
-    catch (e) { toast.error(friendlyError(e, 'Could not save.')); }
+    setActionMessage(null);
+    try {
+      await fn();
+      setActionMessage({ kind: 'success', text: msg });
+      toast.success(msg);
+      await load();
+    } catch (e) {
+      const message = friendlyError(e, 'Could not save.');
+      setActionMessage({ kind: 'error', text: message });
+      toast.error(message);
+    }
+  };
+
+  const importDraft = async () => {
+    if (!shopId || !draft || view === 'combined' || draftImportStep === 'importing') return;
+    const shopLabel = isHostelcity ? 'Hostelcity' : 'Barakahu';
+    setDraftImportStep('importing');
+    setDraftImportMessage(`Importing ${shopLabel} opening draft and Chart of Accounts…`);
+    setActionMessage(null);
+    try {
+      await runBalanceSheetDraftImport(draft, {
+        applyTemplate: value => applyBalanceSheetTemplate(shopId, value),
+        applyCoaSeed: () => applyChartOfAccountsSeed(shopId, isHostelcity ? 'hostelcity' : 'barakahu'),
+      });
+      const message = `${shopLabel} opening draft and COA imported successfully. No cash/account balance changed.`;
+      setDraft(null);
+      setDraftImportStep('success');
+      setDraftImportMessage(message);
+      setActionMessage({ kind: 'success', text: message });
+      toast.success(message);
+      await load();
+    } catch (e) {
+      console.error('[BalanceSheet] Draft import failed', e);
+      const detail = e instanceof BalanceSheetImportError
+        ? friendlyError(e.cause, e.message)
+        : friendlyError(e, 'Opening draft import failed. Nothing was hidden — review the error and retry.');
+      const message = e instanceof BalanceSheetImportError
+        ? `${e.stage === 'template' ? 'Opening draft import failed' : 'Opening draft imported, but Chart of Accounts seed failed'}: ${detail}`
+        : detail;
+      setDraftImportStep('error');
+      setDraftImportMessage(message);
+      setActionMessage({ kind: 'error', text: message });
+      toast.error(message);
+    }
+  };
+
+  const seedCoa = async () => {
+    if (!shopId || coaSeedStep === 'importing') return;
+    setCoaSeedStep('importing');
+    setCoaSeedMessage('Seeding standard Chart of Accounts…');
+    setActionMessage(null);
+    try {
+      await applyChartOfAccountsSeed(shopId, isBarakahu ? 'barakahu' : isHostelcity ? 'hostelcity' : 'generic');
+      const message = 'Standard COA seeded successfully.';
+      setCoaSeedStep('success');
+      setCoaSeedMessage(message);
+      setActionMessage({ kind: 'success', text: message });
+      toast.success(message);
+      await load();
+    } catch (e) {
+      console.error('[BalanceSheet] COA seed failed', e);
+      const message = friendlyError(e, 'Chart of Accounts seed failed. Review the error and retry.');
+      setCoaSeedStep('error');
+      setCoaSeedMessage(message);
+      setActionMessage({ kind: 'error', text: message });
+      toast.error(message);
+    }
   };
   const exportExcel = () => {
     if (!result) return;
@@ -130,6 +201,19 @@ export const BalanceSheetReport: React.FC<{ initialTab?: string }> = ({ initialT
       </div>
       {loading && <p className="text-sm text-slate-500">Loading…</p>}
       {error && <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">{error}</div>}
+      {actionMessage && (
+        <div
+          role={actionMessage.kind === 'error' ? 'alert' : 'status'}
+          className={cn(
+            'rounded-2xl border p-4 text-sm font-semibold',
+            actionMessage.kind === 'error'
+              ? 'border-rose-300 bg-rose-50 text-rose-900'
+              : 'border-emerald-300 bg-emerald-50 text-emerald-900',
+          )}
+        >
+          {actionMessage.text}
+        </div>
+      )}
       {result && tab === 'statement' && (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
@@ -203,18 +287,40 @@ export const BalanceSheetReport: React.FC<{ initialTab?: string }> = ({ initialT
                 : 'Draft values are editable and never auto-posted. Confirm imports partners, security deposit, fixed-assets estimate, pending loans and Rs 3,000 Hostelcity payable adjustment. No cash/account effect.'}
             </p>
             {isBarakahu && !draft && (
-              <button className={btn} onClick={() => setDraft(barakahuBalanceSheetTemplate(shopId!))}>
+              <button className={btn} onClick={() => {
+                setDraftImportStep('idle'); setDraftImportMessage(''); setActionMessage(null);
+                setDraft(barakahuBalanceSheetTemplate(shopId!));
+              }}>
                 Load editable Barakahu draft
               </button>
             )}
             {isHostelcity && !draft && (
-              <button className={btn} onClick={() => setDraft(hostelcityBalanceSheetTemplate(shopId!))}>
+              <button className={btn} onClick={() => {
+                setDraftImportStep('idle'); setDraftImportMessage(''); setActionMessage(null);
+                setDraft(hostelcityBalanceSheetTemplate(shopId!));
+              }}>
                 Load editable Hostelcity draft
               </button>
             )}
             {!isBarakahu && !isHostelcity && <p className="text-sm text-slate-500">Generic empty setup — add partners/opening entries below, or seed standard COA.</p>}
+            {!draft && draftImportMessage && (
+              <div
+                role={draftImportStep === 'error' ? 'alert' : 'status'}
+                className={cn(
+                  'rounded-2xl border p-4 text-sm font-semibold',
+                  draftImportStep === 'error'
+                    ? 'border-rose-300 bg-rose-50 text-rose-900'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-900',
+                )}
+              >
+                {draftImportMessage}
+              </div>
+            )}
             {draft && (
-              <div className="space-y-3">
+              <div
+                className={cn('space-y-3', draftImportStep === 'importing' && 'pointer-events-none opacity-60')}
+                aria-busy={draftImportStep === 'importing'}
+              >
                 {draft.partners.map((p: any, i: number) => (
                   <div key={p.id} className="grid grid-cols-3 gap-2">
                     <input className={inputCls} value={p.name} onChange={e => {
@@ -297,17 +403,73 @@ export const BalanceSheetReport: React.FC<{ initialTab?: string }> = ({ initialT
                     )}
                   </div>
                 ))}
-                <div className="flex gap-2">
-                  <button className={btn} disabled={view === 'combined'} onClick={() => {
-                    if (!window.confirm('Import this editable draft into Opening Balance setup? No cash/account balance will change.')) return;
-                    void act(async () => {
-                      await applyBalanceSheetTemplate(shopId!, draft);
-                      await applyChartOfAccountsSeed(shopId!, isHostelcity ? 'hostelcity' : 'barakahu');
-                      setDraft(null);
-                    }, `${isHostelcity ? 'Hostelcity' : 'Barakahu'} opening draft imported`);
-                  }}>Confirm import draft + COA</button>
-                  <button className={ghost} onClick={() => setDraft(null)}>Discard draft</button>
-                </div>
+                {draftImportStep === 'confirm' ? (
+                  <div className="rounded-2xl border border-violet-300 bg-violet-50 p-4 space-y-3" role="group" aria-label="Confirm draft import">
+                    <p className="text-sm font-bold text-violet-950">
+                      Import this editable draft into Opening Balance setup and seed the Chart of Accounts?
+                    </p>
+                    <p className="text-xs text-violet-800">
+                      This writes opening partners/entries and COA mappings only. No cash, online, or Askari balance will change.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className={btn} disabled={view === 'combined'} onClick={() => void importDraft()}>
+                        Yes, import draft + COA
+                      </button>
+                      <button type="button" className={ghost} onClick={() => {
+                        setDraftImportStep('idle'); setDraftImportMessage('');
+                      }}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {draftImportMessage && (
+                      <div
+                        role={draftImportStep === 'error' ? 'alert' : 'status'}
+                        className={cn(
+                          'rounded-2xl border p-4 text-sm font-semibold',
+                          draftImportStep === 'error'
+                            ? 'border-rose-300 bg-rose-50 text-rose-900'
+                            : draftImportStep === 'importing'
+                              ? 'border-violet-300 bg-violet-50 text-violet-900'
+                              : 'border-emerald-300 bg-emerald-50 text-emerald-900',
+                        )}
+                      >
+                        {draftImportMessage}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className={btn}
+                        disabled={view === 'combined' || draftImportStep === 'importing'}
+                        aria-busy={draftImportStep === 'importing'}
+                        onClick={() => {
+                          setDraftImportMessage('');
+                          setActionMessage(null);
+                          setDraftImportStep('confirm');
+                        }}
+                      >
+                        {draftImportStep === 'importing'
+                          ? 'Importing draft + COA…'
+                          : draftImportStep === 'error'
+                            ? 'Retry import draft + COA'
+                            : 'Import draft + COA'}
+                      </button>
+                      <button
+                        type="button"
+                        className={ghost}
+                        disabled={draftImportStep === 'importing'}
+                        onClick={() => {
+                          setDraft(null); setDraftImportStep('idle'); setDraftImportMessage('');
+                        }}
+                      >
+                        Discard draft
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -375,11 +537,47 @@ export const BalanceSheetReport: React.FC<{ initialTab?: string }> = ({ initialT
             <div className="flex flex-wrap gap-2 items-center">
               <h3 className="font-black">Central Chart of Accounts</h3>
               <span className="text-xs text-slate-500">Balance Sheet · Profit & Loss · Cash Flow · admin only</span>
-              <button className={`${btn} ml-auto`} onClick={() => void act(() =>
-                applyChartOfAccountsSeed(shopId!, isBarakahu ? 'barakahu' : isHostelcity ? 'hostelcity' : 'generic'), 'Standard COA seeded')}>
-                Seed standard COA{isBarakahu ? ' + Barakahu partners/loans' : isHostelcity ? ' + Hostelcity partners/AbdurRafay/Talha' : ''}
-              </button>
+              {coaSeedStep === 'confirm' ? (
+                <span className="ml-auto flex flex-wrap items-center gap-2" role="group" aria-label="Confirm COA seed">
+                  <span className="text-xs font-bold text-violet-900">Seed standard COA now?</span>
+                  <button type="button" className={btn} onClick={() => void seedCoa()}>Yes, seed COA</button>
+                  <button type="button" className={ghost} onClick={() => {
+                    setCoaSeedStep('idle'); setCoaSeedMessage('');
+                  }}>Cancel</button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className={`${btn} ml-auto`}
+                  disabled={coaSeedStep === 'importing'}
+                  aria-busy={coaSeedStep === 'importing'}
+                  onClick={() => {
+                    setCoaSeedMessage(''); setActionMessage(null); setCoaSeedStep('confirm');
+                  }}
+                >
+                  {coaSeedStep === 'importing'
+                    ? 'Seeding COA…'
+                    : coaSeedStep === 'error'
+                      ? 'Retry seed standard COA'
+                      : `Seed standard COA${isBarakahu ? ' + Barakahu partners/loans' : isHostelcity ? ' + Hostelcity partners/AbdurRafay/Talha' : ''}`}
+                </button>
+              )}
             </div>
+            {coaSeedMessage && (
+              <div
+                role={coaSeedStep === 'error' ? 'alert' : 'status'}
+                className={cn(
+                  'rounded-2xl border p-4 text-sm font-semibold',
+                  coaSeedStep === 'error'
+                    ? 'border-rose-300 bg-rose-50 text-rose-900'
+                    : coaSeedStep === 'importing'
+                      ? 'border-violet-300 bg-violet-50 text-violet-900'
+                      : 'border-emerald-300 bg-emerald-50 text-emerald-900',
+                )}
+              >
+                {coaSeedMessage}
+              </div>
+            )}
             <input className={inputCls} placeholder="Search code/name/section/class/counterparty…"
               value={coaSearch} onChange={e => setCoaSearch(e.target.value)} />
             <div className="overflow-x-auto"><table className="w-full text-sm text-left">

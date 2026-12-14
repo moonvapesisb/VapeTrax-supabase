@@ -23,6 +23,8 @@ Applied in filename order in the Supabase SQL Editor.
 
 - `20261214130000_muse_balance_sheet.sql` — Muse SQL 19, not run yet. Balance Sheet/opening setup, central COA + mappings, payables/Pay Liability, pay bill/expense via liability. Run after Muse SQL 16, 17 and 18. Never run Muse SQL 3/4/5 alone once SQL 19 is applied (would remove liability-aware inventory edit / charge triggers expectations).
 
+- `20261214140000_muse_receivable_received_reclass.sql` — Muse SQL 20, not run yet. Receivable Received Add Funds source + admin-only non-cash Loan Received ↔ Receivable Received correction (audit + reverse); no finance transaction, bank/cash unchanged. Run after Muse SQL 15 and 19. Never run Muse SQL 15 alone once SQL 20 is applied (would remove receivableReceived label/validation).
+
 - Never run `20261212100000_muse_stock_transfer_receivable_payable.sql` again once Muse SQL 13/17 are applied.
 - Never run `20261212110000_muse_day_end_cash_reconciliation.sql` again once Muse SQL 13/17 are applied.
 - Never run `20261212130000_muse_admin_only_finance_accounts.sql` again once Muse SQL 15/17 are applied.

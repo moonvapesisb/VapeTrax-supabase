@@ -572,8 +572,9 @@ export function computeBalanceSheet(
     if (f.sourceType === 'otherIncome') continue;
     const key = f.sourceType === 'ownerCapital' ? 'fund-owner-capital'
       : f.sourceType === 'loanReceived' ? 'fund-loans'
-        : f.sourceType === 'customerAdvance' ? 'fund-customer-advances'
-          : 'fund-other-review';
+        : f.sourceType === 'receivableReceived' ? 'fund-receivable-received'
+          : f.sourceType === 'customerAdvance' ? 'fund-customer-advances'
+            : 'fund-other-review';
     const list = fundGroups.get(key) || [];
     for (const pay of (input.liabilityPayments || []).filter(x =>
       x.targetType === 'fundAddition' && x.targetId === f.id
@@ -589,15 +590,24 @@ export function computeBalanceSheet(
     }
     list.push({
       id: `fund:${f.id}`, date: f.occurredAt || null, reference: f.reference || 'Add Funds',
-      description: `${f.sourceType} — ${f.sourceName || 'Source not named'}`,
-      detail: [f.accountName, f.note].filter(Boolean).join(' · '),
-      source: 'Add Funds', amount: round2(num(f.amount)),
+      description: f.sourceType === 'receivableReceived'
+        ? `Receivable received — ${f.sourceName || 'Source not named'}`
+        : `${f.sourceType} — ${f.sourceName || 'Source not named'}`,
+      detail: [f.accountName, f.note,
+        f.sourceType === 'receivableReceived'
+          ? 'Collection of an existing receivable; cash/bank leg already in account balance'
+          : ''].filter(Boolean).join(' · '),
+      source: 'Add Funds',
+      // Receivable collection reduces the receivable asset (contra-asset),
+      // it is never a loan liability or income.
+      amount: round2((f.sourceType === 'receivableReceived' ? -1 : 1) * num(f.amount)),
     });
     fundGroups.set(key, list);
   }
   const fundLineMeta: Record<string, [string, string, BalanceSheetSection, string]> = {
     'fund-owner-capital': ['3000', 'Owner Capital Added (Add Funds)', 'equity', 'Not P&L'],
     'fund-loans': ['2100', 'Loans Received (Add Funds)', 'currentLiabilities', 'Repayable'],
+    'fund-receivable-received': ['1200', 'Less: Receivable Received (collections)', 'currentAssets', 'Reduces receivables; not income, not a loan'], 
     'fund-customer-advances': ['2200', 'Customer Advances (Add Funds)', 'currentLiabilities', 'Owed to customers'],
     'fund-other-review': ['2300', 'Other Funds — Admin Review', 'currentLiabilities', 'Classify in setup; not assumed profit'],
   };
@@ -818,6 +828,7 @@ export function computeBalanceSheet(
     const categoryMapping = tx.category ? mappingFor('expenseCategory', tx.category) : undefined;
     if (categoryMapping?.cashFlowCategory) category = categoryMapping.cashFlowCategory;
     else if (/fixed asset|furniture|equipment|security deposit|renovation/.test(text)) category = 'investing';
+    else if (/receivable received/.test(text)) category = 'operating';
     else if (/fundaddition|liabilitypayment|loan|owner capital|partner|inter-shop|hostelcity payable|barakahu receivable/.test(text)) category = 'financing';
     else if (/transfer/.test(text) && !tx.counterpartyAccountId) category = 'nonCash';
     else if (/transferin|transferout/.test(text)) {

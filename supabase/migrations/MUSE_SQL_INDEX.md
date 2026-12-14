@@ -32,6 +32,8 @@ Naming rule:
 
 | 19 | `20261214130000_muse_balance_sheet.sql` | Balance Sheet + Opening setup + central Chart of Accounts/mappings + Dashboard/Manage Cash payables & Pay Liability + pay bill/expense via liability; admin-only, opening setup non-cash, difference never forced | Applied live 14 Dec 2026 |
 
+| 20 | `20261214140000_muse_receivable_received_reclass.sql` | Receivable Received fund source + admin non-cash Loan↔Receivable reclassification with audit/reverse; no finance transaction, bank/cash unchanged | Not run yet |
+
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
 Other SQL folders (`diagnostics`, `tests`, `ops`, `rehearsal`, `clone`) contain checks, tests, snapshots and clone/setup scripts. They are not production migrations and must not be run blindly in live Supabase.
