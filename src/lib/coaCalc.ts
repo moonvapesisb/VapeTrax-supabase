@@ -5,7 +5,9 @@
 export interface CoaLike {
   id: string; code: string; name: string; statement: string; section: string;
   accountClass: string; normalBalance: string; parentId?: string | null;
-  openingBalance?: number; isActive?: boolean; isSystem?: boolean;
+  openingBalance?: number; openingDate?: string | null;
+  openingEntryId?: string | null;
+  isActive?: boolean; isSystem?: boolean;
   counterpartyName?: string | null; sortOrder?: number;
 }
 
@@ -159,3 +161,36 @@ export function isLoanPayable(item: {
   return /term loan|long-term loan|current loans|person loan|loan payable|loans received|loan —|loan -/.test(hay)
     && !/receivable/.test(hay);
 }
+
+/** Opening-entry type derived from a COA account (mirrors Muse SQL 21). */
+export function coaOpeningAccountType(c: {
+  code?: string; name?: string; section?: string; accountClass?: string;
+  counterpartyType?: string | null;
+}): string {
+  const hay = `${c.code || ''} ${c.name || ''} ${c.section || ''} ${c.accountClass || ''} ${c.counterpartyType || ''}`.toLowerCase();
+  if (/accumulated depreciation|contra asset/.test(hay)) return 'accumulatedDepreciation';
+  if (/security deposit/.test(hay)) return 'securityDeposit';
+  if (/partner drawings|drawings/.test(hay)) return 'partnerDrawings';
+  if (/partner current/.test(hay)) return 'partnerCurrentAccount';
+  if (/partner capital|owner capital/.test(hay)) return 'partnerCapital';
+  if (/retained earnings/.test(hay)) return 'retainedEarnings';
+  if (/customer advance/.test(hay)) return 'customerAdvance';
+  if (/inter-shop receivable|inter shop receivable/.test(hay)) return 'interShopReceivable';
+  if (/inter-shop payable|inter shop payable/.test(hay)) return 'interShopPayable';
+  if (/accounts payable|vendor payable|trade payable/.test(hay)) return 'vendorPayable';
+  if (/term loan|long-term loan|long term loan|loan payable|loans payable|loan/.test(hay)) return 'loanPayable';
+  if (/accrued/.test(hay)) return 'accruedLiability';
+  if (/prepaid/.test(hay)) return 'prepaidExpense';
+  if (c.section === 'fixedAssets' || c.section === 'nonCurrentAssets') return 'fixedAsset';
+  if (c.section === 'currentLiabilities' || c.section === 'nonCurrentLiabilities') return 'otherLiability';
+  if (c.section === 'equity') return 'retainedEarnings';
+  return 'otherAsset';
+}
+
+export const COA_OPENING_ACCOUNT_TYPES = [
+  'otherAsset', 'securityDeposit', 'fixedAsset', 'accumulatedDepreciation',
+  'prepaidExpense', 'interShopReceivable', 'vendorPayable', 'loanPayable',
+  'accruedLiability', 'accruedExpense', 'customerAdvance', 'otherLiability',
+  'interShopPayable', 'partnerCapital', 'partnerCurrentAccount',
+  'partnerDrawings', 'retainedEarnings',
+] as const;

@@ -104,6 +104,9 @@ export const RERUN_UNSAFE = new Map([
   // waiver ledger rows. SQL 6 alone would let a waiver row be deleted
   // with wrong-way balance math and a stranded Credit Waiver expense.
   ['20261212060000_credit_entry_delete.sql', 'it would undo Muse SQL 18 waiver refusal in delete_credit_entry'],
+  // Muse SQL 21 replaces reverse/delete opening-entry with COA-sync
+  // versions. Re-running SQL 19 alone would remove that sync.
+  ['20261214130000_muse_balance_sheet.sql', 'it would undo Muse SQL 21 COA opening-balance reverse/delete sync'],
 ]);
 
 /** Every migration in supabase/migrations, in filename (= apply) order. */

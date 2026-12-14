@@ -39,6 +39,17 @@ test('Barakahu preliminary: assets 597168, liabilities 840845, equity -243677', 
   assert.equal(r.nonCurrentLiabilities, 28000 + 55000 + 200000 + 260000 + 130000);
   assert.deepEqual(r.partnerAllocations.map(p => [p.name, p.sharePercent, p.capital]),
     [['Talha', 40, 0], ['Maaz', 40, 0], ['Bahram', 20, 0]]);
+  // Each long-term loan person is its own Balance Sheet line; section
+  // total is the long-term subtotal.
+  const longTerm = r.lines.filter(l => l.section === 'nonCurrentLiabilities');
+  assert.deepEqual(longTerm.map(l => [l.code, l.label, l.amount]), [
+    ['2110', 'Long-term Loans / Term Loans — Basit', 28000],
+    ['2120', 'Long-term Loans / Term Loans — AbdurRafay', 55000],
+    ['2140', 'Long-term Loans / Term Loans — Arslan', 200000],
+    ['2150', 'Long-term Loans / Term Loans — Ahmer', 260000],
+    ['2160', 'Long-term Loans / Term Loans — Fawad Bhai', 130000],
+  ]);
+  assert.equal(longTerm.reduce((sum, l) => sum + l.amount, 0), 673000);
 });
 
 test('payables list reconciles: vendor Zain, term loans, inter-shop', () => {

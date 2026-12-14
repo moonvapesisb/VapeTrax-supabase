@@ -215,6 +215,30 @@ export const upsertChartAccount = (p: any) => rpc('upsert_chart_account', {
   p_is_active: p.isActive !== false, p_sort_order: Number(p.sortOrder) || 0,
   p_note: p.note || null,
 });
+/**
+ * COA-only opening balance (Muse SQL 21): atomically upserts the COA
+ * account, posts/updates its non-cash opening entry and maps it back.
+ * Existing imported opening entries are reused, never duplicated.
+ */
+export const upsertChartAccountWithOpening = (p: any) =>
+  rpc('upsert_chart_account_with_opening', {
+    p_id: p.id || newId(), p_shop_id: p.shopId, p_code: p.code, p_name: p.name,
+    p_statement: p.statement, p_section: p.section,
+    p_account_class: p.accountClass, p_normal_balance: p.normalBalance,
+    p_shop_scope: p.shopScope || 'shopOnly',
+    p_counterparty_type: p.counterpartyType || null,
+    p_counterparty_name: p.counterpartyName || null,
+    p_counterparty_shop_id: p.counterpartyShopId || null,
+    p_parent_id: p.parentId || null,
+    p_opening_balance: Number(p.openingBalance) || 0,
+    p_cash_flow_category: p.cashFlowCategory || 'operating',
+    p_is_active: p.isActive !== false, p_sort_order: Number(p.sortOrder) || 0,
+    p_note: p.note || null,
+    p_opening_date: p.openingDate || null,
+    p_opening_counterparty_name: p.openingCounterpartyName || p.counterpartyName || null,
+    p_opening_note: p.openingNote || p.note || null,
+    p_opening_account_type: p.openingAccountType || null,
+  });
 export const archiveChartAccount = (id: string, shopId: string, reason?: string) =>
   rpc('archive_chart_account', { p_id: id, p_shop_id: shopId, p_reason: reason || null });
 export const deleteChartAccount = (id: string, shopId: string, reason?: string) =>

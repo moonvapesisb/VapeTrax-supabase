@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCoaRows, isLoanPayable, qboAccountType, qboTypeDefaults } from '../coaCalc';
+import { buildCoaRows, coaOpeningAccountType, isLoanPayable, qboAccountType, qboTypeDefaults } from '../coaCalc';
 import {
   REPORT_CATALOGUE, groupReports, pushRecent, searchReports,
   toggleFavorite, visibleReports,
@@ -47,7 +47,7 @@ test('COA rows: hierarchy, parent rollup, search/type/status filters', () => {
 
 test('Reports center catalogue, search, favorites, recent', () => {
   const names = REPORT_CATALOGUE.map(r => r.id);
-  for (const id of ['profit & loss', 'balance sheet', 'cash flow', 'chart of accounts',
+  for (const id of ['profit & loss', 'balance sheet', 'balance sheet setup', 'cash flow', 'chart of accounts',
     'sales', 'product detail', 'expenses', 'vendor ledger', 'stock / dead level', 'customer ledger']) {
     assert.ok(names.includes(id), id);
   }
@@ -113,4 +113,36 @@ test('Balance Sheet: Rs 3000 receivable received reduces assets, no loan liabili
   // Cash/online line identical in both: correction has no cash effect.
   const cash = (r: any) => r.lines.filter((l: any) => l.code === '1010').reduce((s: number, l: any) => s + l.amount, 0);
   assert.equal(cash(asLoan), cash(asReceivable));
+});
+
+test('every report separate: P&L, Balance Sheet, Sales/Product/Expense Detail', () => {
+  const byId = new Map(REPORT_CATALOGUE.map(r => [r.id, r]));
+  assert.equal(byId.get('sales')!.name, 'Sales Detail');
+  assert.equal(byId.get('product detail')!.name, 'Product Detail');
+  assert.equal(byId.get('expenses')!.name, 'Expense Detail');
+  assert.match(byId.get('profit & loss')!.description, /statement only/);
+  assert.match(byId.get('balance sheet')!.description, /statement only/);
+  assert.equal(searchReports(REPORT_CATALOGUE, 'sales detail')[0].id, 'sales');
+  assert.equal(searchReports(REPORT_CATALOGUE, 'product detail')[0].id, 'product detail');
+  assert.equal(searchReports(REPORT_CATALOGUE, 'expense detail')[0].id, 'expenses');
+  assert.equal(searchReports(REPORT_CATALOGUE, 'balance sheet setup')[0].id, 'balance sheet setup');
+});
+
+test('COA opening balance type derives long-term loan and other BS types', () => {
+  assert.equal(coaOpeningAccountType({
+    code: '2190', name: 'Loan Payable — New Lender',
+    section: 'nonCurrentLiabilities', accountClass: 'Long-term Loans',
+  }), 'loanPayable');
+  assert.equal(coaOpeningAccountType({
+    code: '2040', name: 'Accounts Payable — Zain',
+    section: 'currentLiabilities', accountClass: 'Accounts Payable',
+  }), 'vendorPayable');
+  assert.equal(coaOpeningAccountType({
+    code: '1300', name: 'Security Deposit',
+    section: 'fixedAssets', accountClass: 'Other Asset',
+  }), 'securityDeposit');
+  assert.equal(coaOpeningAccountType({
+    code: '3010', name: 'Partner Capital — Talha',
+    section: 'equity', accountClass: 'Partner Capital',
+  }), 'partnerCapital');
 });

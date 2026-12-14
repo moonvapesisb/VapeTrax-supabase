@@ -7,11 +7,16 @@ import { useShopPermissions } from '../../lib/permissions';
 import { formatCurrency, cn } from '../../lib/utils';
 import { friendlyError } from '../../lib/errors';
 import {
-  applyChartOfAccountsSeed, archiveChartAccount, deleteChartAccount,
-  deleteCoaMapping, fetchBalanceSheet, upsertChartAccount, upsertCoaMapping,
+  applyChartOfAccountsSeed, archiveChartAccount, deleteBalanceSheetOpeningEntry,
+  deleteChartAccount, deleteCoaMapping, fetchBalanceSheet,
+  reverseBalanceSheetOpeningEntry, upsertBalanceSheetOpeningEntry,
+  upsertChartAccountWithOpening, upsertCoaMapping,
   type BalanceSheetBundle,
 } from '../../lib/balanceSheet';
-import { buildCoaRows, qboTypeDefaults, QBO_ACCOUNT_TYPES } from '../../lib/coaCalc';
+import {
+  buildCoaRows, coaOpeningAccountType, COA_OPENING_ACCOUNT_TYPES,
+  qboTypeDefaults, QBO_ACCOUNT_TYPES,
+} from '../../lib/coaCalc';
 
 const todayPk = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date());
 const inputCls = 'w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 outline-none';
@@ -19,7 +24,9 @@ const btn = 'px-4 py-2 rounded-full text-sm font-bold bg-emerald-700 text-white 
 const ghost = 'px-3 py-1.5 rounded-full text-xs font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50';
 const blankForm = () => ({
   id: '', code: '', name: '', qboType: 'Expenses', detailType: 'Expenses',
-  parentId: '', openingBalance: 0, isActive: true, note: '',
+  parentId: '', openingBalance: 0, openingDate: todayPk(),
+  openingCounterpartyName: '', openingNote: '', openingAccountType: 'otherAsset',
+  openingEntryId: '', isActive: true, note: '',
   statement: 'profitLoss', section: 'operatingExpenses', accountClass: 'Expenses',
   normalBalance: 'debit', shopScope: 'shopOnly', cashFlowCategory: 'operating',
   counterpartyType: '', counterpartyName: '', sortOrder: 0,
@@ -49,6 +56,7 @@ export const ChartOfAccountsManager: React.FC<{ mode?: 'manage' | 'report' }> = 
   const [confirm, setConfirm] = useState<{ kind: string; account?: any; mapping?: any } | null>(null);
   const [busy, setBusy] = useState(false);
   const [showMappings, setShowMappings] = useState(false);
+  const [openingEdit, setOpeningEdit] = useState<any>(null);
   const [mappingForm, setMappingForm] = useState<any>({
     id: '', coaId: '', sourceType: 'expenseCategory', sourceId: '', sourceLabel: '', cashFlowCategory: 'operating',
   });
@@ -99,12 +107,31 @@ export const ChartOfAccountsManager: React.FC<{ mode?: 'manage' | 'report' }> = 
     finally { setBusy(false); }
   };
 
+  const linkedOpeningEntry = (account: any) => {
+    const entries = bundle?.ownOpeningEntries || [];
+    const mappings = bundle?.ownCoaMappings || [];
+    return entries.find((e: any) => e.id === account.openingEntryId)
+      || entries.find((e: any) => e.id === `coa-opening:${account.id}`)
+      || entries.find((e: any) => mappings.some((m: any) =>
+        m.coaId === account.id && m.isActive !== false
+        && ['openingEntry', 'loan'].includes(m.sourceType)
+        && m.sourceId === e.id))
+      || entries.find((e: any) => e.accountCode === account.code
+        && e.status === 'posted');
+  };
   const openNew = () => setForm(blankForm());
   const openEdit = (row: any) => {
     const a = row.account;
+    const entry = linkedOpeningEntry(a);
     setForm({
       ...blankForm(), ...a, qboType: row.type, detailType: row.detailType,
-      parentId: a.parentId || '', openingBalance: a.openingBalance ?? 0,
+      parentId: a.parentId || '',
+      openingBalance: entry?.status === 'posted' ? entry.amount : (a.openingBalance ?? 0),
+      openingDate: entry?.openingDate || a.openingDate || todayPk(),
+      openingCounterpartyName: entry?.counterpartyName || a.counterpartyName || '',
+      openingNote: entry?.note || a.note || '',
+      openingAccountType: entry?.accountType || coaOpeningAccountType(a),
+      openingEntryId: entry?.id || a.openingEntryId || '',
     });
   };
   const setType = (type: string) => {
@@ -113,16 +140,31 @@ export const ChartOfAccountsManager: React.FC<{ mode?: 'manage' | 'report' }> = 
       ...f, qboType: type, detailType: d.accountClass, statement: d.statement,
       section: d.section, accountClass: d.accountClass,
       normalBalance: d.normalBalance, cashFlowCategory: d.cashFlowCategory,
+      openingAccountType: coaOpeningAccountType({
+        name: f.name, section: d.section, accountClass: d.accountClass,
+      }),
     }));
   };
   const save = () => {
     if (!form.code.trim() || !form.name.trim()) { toast.error('Account code and name are required.'); return; }
-    void act(() => upsertChartAccount({
+    const openingBalance = Number(form.openingBalance) || 0;
+    if (openingBalance !== 0 && form.statement !== 'balanceSheet') {
+      toast.error('Opening balance can only be added to a Balance Sheet account.');
+      return;
+    }
+    if (openingBalance !== 0 && !form.openingDate) {
+      toast.error('Opening balance date is required.');
+      return;
+    }
+    void act(() => upsertChartAccountWithOpening({
       ...form, id: form.id || undefined, shopId: shopId!,
       accountClass: form.detailType || form.accountClass,
       parentId: form.parentId || null,
-      openingBalance: Number(form.openingBalance) || 0,
-    }), form.id ? 'Account updated' : 'Account created');
+      counterpartyName: form.openingCounterpartyName || form.counterpartyName,
+      openingBalance,
+      openingAccountType: form.openingAccountType || coaOpeningAccountType(form),
+    }), form.id ? 'Account updated — opening entry synced, no cash effect'
+      : 'Account created — opening entry posted, no cash effect');
   };
   const exportExcel = () => {
     const ws = XLSX.utils.json_to_sheet(rows.map(r => ({
@@ -137,6 +179,16 @@ export const ChartOfAccountsManager: React.FC<{ mode?: 'manage' | 'report' }> = 
   const ledgerEntries = selected
     ? (bundle?.own.lines.filter(l => l.code === selected.code).flatMap(l => l.entries) || [])
       .filter(e => `${e.description} ${e.detail} ${e.reference}`.toLowerCase().includes(ledgerSearch.toLowerCase()))
+    : [];
+  const selectedOpeningEntries = selected
+    ? (bundle?.ownOpeningEntries || []).filter((e: any) =>
+      e.id === selected.openingEntryId
+      || e.id === `coa-opening:${selected.id}`
+      || e.accountCode === selected.code
+      || (bundle?.ownCoaMappings || []).some((m: any) =>
+        m.coaId === selected.id && m.isActive !== false
+        && ['openingEntry', 'loan'].includes(m.sourceType)
+        && m.sourceId === e.id))
     : [];
 
   return (
@@ -216,11 +268,35 @@ export const ChartOfAccountsManager: React.FC<{ mode?: 'manage' | 'report' }> = 
                   <option key={c.id} value={c.id}>{c.code} {c.name}</option>)}
               </select></label>
             <label className="text-xs font-bold text-slate-500">Opening balance (Rs)
-              <input className={`${inputCls} mt-1`} type="number" value={form.openingBalance ?? 0}
+              <input className={`${inputCls} mt-1`} type="number" step="0.01"
+                disabled={form.statement !== 'balanceSheet'}
+                value={form.openingBalance ?? 0}
                 onChange={e => setForm({ ...form, openingBalance: e.target.value })} /></label>
-            <label className="text-xs font-bold text-slate-500">Counterparty / person
-              <input className={`${inputCls} mt-1`} value={form.counterpartyName || ''}
-                onChange={e => setForm({ ...form, counterpartyName: e.target.value })} /></label>
+            <label className="text-xs font-bold text-slate-500">Opening balance date
+              <input className={`${inputCls} mt-1`} type="date"
+                disabled={form.statement !== 'balanceSheet'}
+                value={form.openingDate || todayPk()}
+                onChange={e => setForm({ ...form, openingDate: e.target.value })} /></label>
+            <label className="text-xs font-bold text-slate-500">Opening counterparty / person
+              <input className={`${inputCls} mt-1`}
+                placeholder="e.g. Basit, Zain, Talha"
+                value={form.openingCounterpartyName || ''}
+                onChange={e => setForm({
+                  ...form, openingCounterpartyName: e.target.value,
+                  counterpartyName: e.target.value,
+                })} /></label>
+            <label className="text-xs font-bold text-slate-500">Opening balance type
+              <select className={`${inputCls} mt-1`}
+                disabled={form.statement !== 'balanceSheet'}
+                value={form.openingAccountType || coaOpeningAccountType(form)}
+                onChange={e => setForm({ ...form, openingAccountType: e.target.value })}>
+                {COA_OPENING_ACCOUNT_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+              </select></label>
+            <label className="text-xs font-bold text-slate-500">Opening balance note
+              <input className={`${inputCls} mt-1`}
+                placeholder="Source / note for opening balance"
+                value={form.openingNote || ''}
+                onChange={e => setForm({ ...form, openingNote: e.target.value })} /></label>
             <label className="text-xs font-bold text-slate-500">Cash flow category
               <select className={`${inputCls} mt-1`} value={form.cashFlowCategory}
                 onChange={e => setForm({ ...form, cashFlowCategory: e.target.value })}>
@@ -232,7 +308,9 @@ export const ChartOfAccountsManager: React.FC<{ mode?: 'manage' | 'report' }> = 
           </div>
           <p className="text-[11px] text-slate-400">
             Statement: {form.statement} · Section: {form.section} · Normal balance: {form.normalBalance}.
-            Unmapped opening balance is included once in the Balance Sheet; mapped opening is display-only to avoid double-counting.
+            Opening balance is entered only here in Chart of Accounts. Saving posts/updates one
+            non-cash opening entry mapped to this account — no cash, online or Askari balance changes.
+            Existing imported opening entries are updated in place, never duplicated.
           </p>
           <div className="flex gap-2">
             <button className={btn} disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save and close'}</button>
@@ -392,6 +470,73 @@ export const ChartOfAccountsManager: React.FC<{ mode?: 'manage' | 'report' }> = 
               <input className={inputCls} placeholder="Search ledger…" value={ledgerSearch}
                 onChange={e => setLedgerSearch(e.target.value)} />
             </div>
+
+            {selectedOpeningEntries.length > 0 && (
+              <div className="px-4 pb-2 space-y-3">
+                <h4 className="text-sm font-black">Opening balance entries</h4>
+                {selectedOpeningEntries.map((e: any) => (
+                  <div key={e.id} className="rounded-2xl border border-slate-200 p-4 space-y-3">
+                    <div className="flex flex-wrap gap-2 items-center text-sm">
+                      <strong>{e.accountCode} {e.accountName}</strong>
+                      <span>{e.counterpartyName || ''}</span>
+                      <span className="font-black">{formatCurrency(e.amount)}</span>
+                      <span className="text-xs text-slate-400">
+                        {e.openingDate} · {e.section} · {e.accountType} · {e.status}
+                      </span>
+                      {manage && e.status === 'posted' && (
+                        <span className="ml-auto flex gap-2">
+                          <button className={ghost} onClick={() => setOpeningEdit({ ...e })}>Edit</button>
+                          <button className={ghost} disabled={busy} onClick={() => void act(
+                            () => reverseBalanceSheetOpeningEntry(
+                              e.id, shopId!, 'reversed in Chart of Accounts ledger'),
+                            'Opening entry reversed — no cash effect')}>Reverse</button>
+                          <button className={ghost} disabled={busy} onClick={() => {
+                            if (window.confirm('Delete this opening entry? Audit snapshot is kept.')) {
+                              void act(() => deleteBalanceSheetOpeningEntry(
+                                e.id, shopId!, 'deleted in Chart of Accounts ledger'),
+                              'Opening entry deleted — no cash effect');
+                            }
+                          }}>Delete</button>
+                        </span>
+                      )}
+                    </div>
+                    {e.note && <p className="text-xs text-slate-500">{e.note}</p>}
+                    {manage && openingEdit?.id === e.id && (
+                      <div className="grid md:grid-cols-4 gap-2">
+                        <label className="text-xs font-bold text-slate-500">Amount
+                          <input className={`${inputCls} mt-1`} type="number" step="0.01"
+                            value={openingEdit.amount}
+                            onChange={ev => setOpeningEdit({ ...openingEdit, amount: ev.target.value })} /></label>
+                        <label className="text-xs font-bold text-slate-500">Opening date
+                          <input className={`${inputCls} mt-1`} type="date"
+                            value={openingEdit.openingDate}
+                            onChange={ev => setOpeningEdit({ ...openingEdit, openingDate: ev.target.value })} /></label>
+                        <label className="text-xs font-bold text-slate-500">Counterparty / person
+                          <input className={`${inputCls} mt-1`}
+                            value={openingEdit.counterpartyName || ''}
+                            onChange={ev => setOpeningEdit({ ...openingEdit, counterpartyName: ev.target.value })} /></label>
+                        <label className="text-xs font-bold text-slate-500">Note
+                          <input className={`${inputCls} mt-1`}
+                            value={openingEdit.note || ''}
+                            onChange={ev => setOpeningEdit({ ...openingEdit, note: ev.target.value })} /></label>
+                        <div className="flex gap-2 md:col-span-4">
+                          <button className={btn} disabled={busy} onClick={() => {
+                            const amount = Number(openingEdit.amount) || 0;
+                            void act(async () => {
+                              await upsertBalanceSheetOpeningEntry({
+                                ...openingEdit, shopId: shopId!, amount,
+                              });
+                              setOpeningEdit(null);
+                            }, 'Opening entry updated — no cash effect');
+                          }}>Save opening entry</button>
+                          <button className={ghost} onClick={() => setOpeningEdit(null)}>Cancel</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
             <table className="w-full text-sm text-left">
               <thead><tr className="text-[10px] uppercase tracking-widest text-slate-400 border-b">
                 <th className="px-6 py-3">Date</th><th>Reference</th><th>Entry</th>

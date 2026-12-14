@@ -28,6 +28,7 @@ import { CustomerLedger } from '../components/reports/CustomerLedger';
 import { ProfitLossReport } from '../components/reports/ProfitLossReport';
 import { ProductDetailReport, type ProductSummaryExportRow } from '../components/reports/ProductDetailReport';
 import { BalanceSheetReport } from '../components/reports/BalanceSheetReport';
+import { BalanceSheetSetup } from '../components/reports/BalanceSheetSetup';
 import { ChartOfAccountsManager } from '../components/coa/ChartOfAccountsManager';
 import { CashFlowReport } from '../components/reports/CashFlowReport';
 import {
@@ -318,25 +319,6 @@ const DetailedReports: React.FC = () => {
       {['profit & loss', 'product detail', 'sales', 'expenses'].includes(reportType) && (
       <div className="glass-card p-8 flex flex-col md:flex-row gap-8">
         <div className="flex-1 space-y-3">
-          <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Report Type</label>
-          <div className="flex flex-wrap bg-slate-50 border border-slate-100 rounded-xl p-1">
-            {['profit & loss', 'product detail', 'sales', 'expenses'].map((type) => (
-              <button
-                key={type}
-                onClick={() => openReport(type)}
-                className={cn(
-                  "flex-1 px-4 py-2 text-[10px] font-bold uppercase tracking-widest rounded-lg transition-all",
-                  reportType === type 
-                    ? "bg-white text-violet-600 shadow-sm" 
-                    : "text-slate-400 hover:text-slate-600"
-                )}
-              >
-                {type}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="flex-1 space-y-3">
           <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Date Range</label>
           <div className="flex items-center gap-3">
             <div className="flex-1 relative">
@@ -392,6 +374,7 @@ const DetailedReports: React.FC = () => {
 
       )}
       {reportType === 'balance sheet' && userRole === 'admin' && <BalanceSheetReport />}
+      {reportType === 'balance sheet setup' && userRole === 'admin' && <BalanceSheetSetup />}
       {reportType === 'chart of accounts' && userRole === 'admin' && <ChartOfAccountsManager mode="report" />}
       {reportType === 'cash flow' && userRole === 'admin' && <CashFlowReport />}
       {reportType === 'vendor ledger' && <VendorLedger shopId={shopId} />}
@@ -422,7 +405,7 @@ const DetailedReports: React.FC = () => {
         />
       )}
 
-      {!['vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && !hasSearched && (
+      {!['vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'balance sheet setup', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && !hasSearched && (
         <div className="glass-card p-16 text-center">
           <div className="w-16 h-16 rounded-full bg-violet-50 flex items-center justify-center mx-auto mb-4">
             <Search className="text-violet-300" size={32} />
@@ -431,7 +414,7 @@ const DetailedReports: React.FC = () => {
         </div>
       )}
 
-      {!['vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && hasSearched && loadError && (
+      {!['vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'balance sheet setup', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && hasSearched && loadError && (
         <div role="alert" className="glass-card p-6 border-l-4 border-l-red-500">
           <p className="text-sm font-bold text-red-600">The report could not be loaded completely, so it is not shown.</p>
           <p className="text-xs text-slate-500 mt-1">{loadError.message} Click Generate to try again.</p>
@@ -439,7 +422,7 @@ const DetailedReports: React.FC = () => {
       )}
 
       {/* Report Summary Cards */}
-      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && (
+      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'balance sheet setup', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="glass-card p-6">
             <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Total Entries</p>
@@ -461,7 +444,7 @@ const DetailedReports: React.FC = () => {
       )}
 
       {/* Report Table */}
-      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && (
+      {hasSearched && !loadError && !['profit & loss', 'product detail', 'vendor ledger', 'customer ledger', 'stock / dead level', 'balance sheet', 'balance sheet setup', 'chart of accounts', 'cash flow', 'home'].includes(reportType) && (
         <div className="glass-card overflow-hidden">
           <div className="px-8 py-6 border-b border-slate-100 flex items-center justify-between">
             <h3 className="text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2">

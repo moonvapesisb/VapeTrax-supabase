@@ -640,9 +640,9 @@ export function computeBalanceSheet(
             num(item.given) ? `Given Rs ${num(item.given).toLocaleString('en-PK')}` : '',
             `Ledger balance Rs ${ledgerBalance.toLocaleString('en-PK')}`,
             e.note, e.source,
-            'Opening/manual setup · non-cash, no finance account effect',
+            'Opening balance · non-cash, no finance account effect',
           ].filter(Boolean).join(' · '),
-          source: 'Opening Balance setup ledger',
+          source: 'Chart of Accounts opening ledger',
           amount: round2(sign * movement),
         });
       });
@@ -654,7 +654,7 @@ export function computeBalanceSheet(
           description: 'Opening amount adjustment vs supporting ledger',
           detail: [e.note, e.source, 'Editable draft amount differs from ledger balance']
             .filter(Boolean).join(' · '),
-          source: 'Opening Balance setup', amount: adjustment,
+          source: 'Chart of Accounts opening balance', amount: adjustment,
         });
       }
     } else {
@@ -663,9 +663,9 @@ export function computeBalanceSheet(
         reference: e.accountCode,
         description: e.counterpartyName
           ? `${e.accountName} — ${e.counterpartyName}` : e.accountName,
-        detail: [e.note, e.source, 'Opening/manual setup · non-cash, no finance account effect']
+        detail: [e.note, e.source, 'Opening balance · non-cash, no finance account effect']
           .filter(Boolean).join(' · '),
-        source: 'Opening Balance setup', amount: round2(sign * num(e.amount)),
+        source: 'Chart of Accounts opening balance', amount: round2(sign * num(e.amount)),
       });
     }
     for (const pay of (input.liabilityPayments || []).filter(x =>
@@ -700,10 +700,16 @@ export function computeBalanceSheet(
       || e.accountType === 'interShopPayable'
       || e.accountType === 'interShopPayableAdjustment'
       || e.accountType === 'interShopReceivableAdjustment';
-    lines.push(makeLine(key, e.accountCode, e.counterpartyName
-      ? `${e.accountName} — ${e.counterpartyName}` : e.accountName,
+    const openingLabel = e.counterpartyName
+      && !e.accountName.toLowerCase().includes(e.counterpartyName.toLowerCase())
+      ? `${e.accountName} — ${e.counterpartyName}` : e.accountName;
+    lines.push(makeLine(key, e.accountCode, openingLabel,
     e.section, group.drafts,
-    e.accountType === 'fixedAsset' ? 'Estimate/manual value; edit in Opening setup' : 'Opening/manual balance',
+    e.accountType === 'loanPayable' && e.section === 'nonCurrentLiabilities'
+      ? 'Long-term loan / term loan · opening balance in Chart of Accounts'
+      : e.accountType === 'fixedAsset'
+        ? 'Estimate/manual value; opening balance in Chart of Accounts'
+        : 'Opening balance in Chart of Accounts',
     inter));
   }
 

@@ -25,6 +25,8 @@ Applied in filename order in the Supabase SQL Editor.
 
 - `20261214140000_muse_receivable_received_reclass.sql` — Muse SQL 20, not run yet. Receivable Received Add Funds source + admin-only non-cash Loan Received ↔ Receivable Received correction (audit + reverse); no finance transaction, bank/cash unchanged. Run after Muse SQL 15 and 19. Never run Muse SQL 15 alone once SQL 20 is applied (would remove receivableReceived label/validation).
 
+- `20261214150000_muse_coa_opening_balance.sql` — Muse SQL 21, not run yet. Opening balance entered only in Chart of Accounts; atomic COA + non-cash opening entry + mapping, existing imported entry reused, zero/reverse/delete sync, no finance effect. Run after Muse SQL 19 and 20. Never run Muse SQL 19 alone once SQL 21 is applied (would restore opening-entry reverse/delete without COA sync).
+
 - Never run `20261212100000_muse_stock_transfer_receivable_payable.sql` again once Muse SQL 13/17 are applied.
 - Never run `20261212110000_muse_day_end_cash_reconciliation.sql` again once Muse SQL 13/17 are applied.
 - Never run `20261212130000_muse_admin_only_finance_accounts.sql` again once Muse SQL 15/17 are applied.
@@ -34,3 +36,5 @@ Applied in filename order in the Supabase SQL Editor.
 
 - **Edit-sale reversal/checkout crash window**: Editing an existing sale executes `process_reversal` online first and then queues the replacement `process_checkout` locally in Dexie. If the browser crashes, loses power, or is closed between `process_reversal` succeeding and the replacement checkout being queued, the original sale is already reversed on the server while the unsaved replacement items remain in the cart.
 - **Return payment method**: Sales recorded with `paymentMethod = 'return'` do not create finance ledger entries (a dedicated Refund flow is tracked separately out of scope).
+
+Never run `20261214130000_muse_balance_sheet.sql` again after Muse SQL 21 is applied; it would restore reverse/delete opening-entry functions without Chart of Accounts opening-balance sync.

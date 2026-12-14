@@ -34,6 +34,8 @@ Naming rule:
 
 | 20 | `20261214140000_muse_receivable_received_reclass.sql` | Receivable Received fund source + admin non-cash Loan↔Receivable reclassification with audit/reverse; no finance transaction, bank/cash unchanged | Not run yet |
 
+| 21 | `20261214150000_muse_coa_opening_balance.sql` | COA-only opening balance: atomic COA account + non-cash opening entry + mapping, existing imported entry updated in place, zero/reverse/delete sync; no finance effect | Not run yet |
+
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
 Other SQL folders (`diagnostics`, `tests`, `ops`, `rehearsal`, `clone`) contain checks, tests, snapshots and clone/setup scripts. They are not production migrations and must not be run blindly in live Supabase.
