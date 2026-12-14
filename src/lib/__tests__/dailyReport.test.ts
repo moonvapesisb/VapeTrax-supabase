@@ -1,0 +1,159 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildCashPosition, buildElectricity, buildEmployeeAllowance,
+  buildUpcomingRecurring, buildStockAlerts,
+} from '../../../api/daily-report';
+
+test('Hostelcity Askari combined separate, own total not double-counted', () => {
+  const accounts = [
+    { id: 'cash', name: 'Shop Cash', type: 'shopCash', accountClass: 'cash', balance: 10000 },
+    { id: 'online', name: 'Shop Online', type: 'primaryOnline', accountClass: 'online', balance: 2000 },
+    { id: 'ask', name: 'Askari Bank Hostelcity', type: 'bank', accountClass: 'online', balance: 3000, bankGroupKey: 'askari' },
+    { id: 'recv', name: 'Barakahu Receivable', accountClass: 'otherCurrentAsset', balance: 99999 },
+  ];
+  const r = buildCashPosition(accounts,
+    { ownId: 'ask', ownShare: 3000, otherShare: 7000, otherShopName: 'Moon Vapes Barakahu' },
+    'hostelcity');
+  assert.equal(r.cashInHand, 10000);
+  assert.equal(r.onlineExcludingAskari, 2000);
+  assert.equal(r.askariOwnShare, 3000);
+  assert.equal(r.askariCombinedTotal, 10000);
+  assert.equal(r.ownTotal, 15000);
+  const b = buildCashPosition(accounts, null, 'barakahu');
+  assert.equal(b.askariCombinedTotal, null);
+  assert.equal(b.ownTotal, 15000);
+});
+
+test('electricity cycle day/total/average/max with amount; missing setup explicit', () => {
+  const meter = { id: 'm1', utilityType: 'electricity', isActive: true, name: 'Main',
+    billingCycleStartDate: '2026-12-01', lastBilledReading: 1000,
+    nextBillDate: '2027-01-01', tariffMode: 'effective', effectiveRate: 50, minimumBill: 0 };
+  const readings = [
+    { meterId: 'm1', readingDate: '2026-12-02', readingValue: 1020 },
+    { meterId: 'm1', readingDate: '2026-12-03', readingValue: 1055 },
+    { meterId: 'm1', readingDate: '2026-12-04', readingValue: 1080 },
+  ];
+  const r = buildElectricity([meter], readings, [], '2026-12-04');
+  assert.equal(r.dayUnits, 25);
+  assert.equal(r.dayAmountEstimated, 1250);
+  assert.equal(r.totalUnitsTillDate, 80);
+  assert.equal(r.totalAmountEstimated, 4000);
+  assert.equal(r.averageUnitsPerDay, 26.67);
+  assert.deepEqual(r.maximumDay, { date: '2026-12-03', units: 35, amountEstimated: 1750 });
+  const missing = buildElectricity([], [], [], '2026-12-04');
+  assert.equal(missing.status, 'setup_missing');
+  assert.equal(missing.totalAmountEstimated, null);
+  const gap = buildElectricity([meter],
+    [{ meterId: 'm1', readingDate: '2026-12-04', readingValue: 1080 }], [], '2026-12-04');
+  assert.equal(gap.dayUnits, null); // multi-day interval never split
+  assert.equal(gap.totalUnitsTillDate, 80);
+});
+
+test('allowance combined over-usage, day this-shop, no codes', () => {
+  const profile = { id: 'a1', shopId: 'shop1', customerId: 'c1', employeeName: 'Sabtain',
+    employeeKey: 'sabtain', monthlyMlAllowance: 20, coilBenefitType: 'free',
+    coilMonthlyLimit: 1, coilPrice: 0, isActive: true,
+    overuseChargeMode: 'custom', customOverMlRate: 90, customOverCoilAmount: null };
+  const linked = [profile, { ...profile, id: 'a2', shopId: 'shop2', customerId: 'c2' }];
+  const usage = [
+    { id: 'u1', shopId: 'shop1', allowanceId: 'a1', usageDate: '2026-12-10', kind: 'ml', quantity: 27, amountPayable: 630 },
+    { id: 'u2', shopId: 'shop2', allowanceId: 'a2', usageDate: '2026-12-12', kind: 'ml', quantity: 3, amountPayable: 270 },
+    { id: 'u3', shopId: 'shop1', allowanceId: 'a1', usageDate: '2026-12-14', kind: 'coil', quantity: 2, amountPayable: 600 },
+  ];
+  const r = buildEmployeeAllowance({ profiles: [profile], linkedProfiles: linked,
+    usage, sales: [], customers: [{ id: 'c1', creditBalance: 1215 }],
+    products: [], dateStr: '2026-12-14', shopId: 'shop1' });
+  const e = r.employees[0];
+  assert.equal(e.scope, 'combined_shops');
+  assert.equal(e.mlUsed, 30); assert.equal(e.mlOver, 10); assert.equal(e.mlRemaining, 0);
+  assert.equal(e.coilsOver, 1);
+  assert.equal(e.amountPayableMonth, 1500);
+  assert.equal(e.dayThisShop.coils, 2);
+  assert.equal(e.outstandingCreditThisShop, 1215);
+  assert.equal(JSON.stringify(r).includes('code'), false);
+});
+
+test('upcoming recurring dedupes generated bill, salary previous period, cumulative shortfall', () => {
+  const r = buildUpcomingRecurring({
+    dateStr: '2026-12-14', availableCash: 20000,
+    vendors: [{ id: 'v1', name: 'Sabtain' }, { id: 'v2', name: 'Raja Mahran' }],
+    bills: [{ id: 'b1', vendorId: 'v1', category: 'Salary', description: 'Sabtain Salary',
+      amount: 30000, amountPaid: 5000, dueDate: '2026-12-20', status: 'partly_paid',
+      recurringTemplateId: 't1', servicePeriodStart: '2026-11-01',
+      servicePeriodEnd: '2026-11-30', expenseDate: '2026-11-30' }],
+    templates: [
+      { id: 't1', vendorId: 'v1', category: 'Salary', description: 'Sabtain Salary',
+        amount: 30000, frequency: 'monthly', dueDay: 20, nextDueDate: '2026-12-20',
+        isActive: true, expensePeriodOffset: -1 },
+      { id: 't2', vendorId: 'v2', category: 'Rent', description: 'Shop Rent',
+        amount: 10000, frequency: 'monthly', dueDay: 21, nextDueDate: '2026-12-21',
+        isActive: true, expensePeriodOffset: 0 },
+      { id: 't3', vendorId: 'v2', category: 'Internet', description: 'Internet',
+        amount: 5000, frequency: 'monthly', dueDay: 25, nextDueDate: '2026-12-25',
+        isActive: true, expensePeriodOffset: 0 },
+    ],
+  });
+  assert.equal(r.windowStart, '2026-12-15');
+  assert.equal(r.windowEnd, '2026-12-21');
+  assert.equal(r.items.length, 2); // t1 deduped, t3 outside window
+  assert.equal(r.items[0].amount, 25000);
+  assert.equal(r.items[0].expensePeriod, 'Nov 2026');
+  assert.equal(r.totalDue, 35000);
+  assert.equal(r.cashOverShort, -15000);
+  assert.equal(r.shortfall, 15000);
+  assert.deepEqual(r.byDueDate.map((d: any) => d.cashAfter), [-5000, -15000]);
+});
+
+test('inventory watch countdown, top used, allowance usage included', () => {
+  const products = [
+    { id: 'p1', name: 'Mint Bubblegum', category: 'e-liquid', stockQuantity: 50, minStockLevel: 60, bottleSize: 30 },
+    { id: 'p2', name: 'Slow Device', category: 'device', stockQuantity: 100, minStockLevel: 2 },
+  ];
+  const sales = Array.from({ length: 28 }, (_, i) => ({
+    paymentMethod: 'cash',
+    saleDate: new Date(Date.parse('2026-12-14T12:00:00+05:00') - i * 86400000).toISOString(),
+    items: [{ productId: 'p1', category: 'e-liquid', saleType: 'refill', quantity: 1, refillAmount: 10 }],
+  }));
+  const now = Date.parse('2026-12-14T23:59:59+05:00');
+  const r = buildStockAlerts(products, sales, now, [], '2026-12-14');
+  const mint = r.inventoryWatch.urgent.find((x: any) => x.product === 'Mint Bubblegum');
+  assert.ok(mint);
+  assert.equal(mint.avgDailyUse, 10);
+  assert.equal(mint.daysLeft, 5);
+  assert.equal(mint.daysLeftApprox, 5);
+  assert.equal(mint.projectedStockoutDate, '2026-12-19');
+  assert.match(mint.countdown, /5 days left/);
+  assert.equal(r.inventoryWatch.topUsed[0].product, 'Mint Bubblegum');
+  assert.equal(r.stockAlerts[0].product, 'Mint Bubblegum');
+});
+
+import { buildCashReconciliationStatus } from '../../../api/daily-report';
+test('cash reconciliation + meter reading status both states', () => {
+  const missing = buildCashReconciliationStatus(null, '2026-12-14');
+  assert.equal(missing.entered, false);
+  assert.equal(missing.label, 'CASH NOT RECONCILED');
+  const draft = buildCashReconciliationStatus(
+    { status: 'draft', countedClosing: 100, expectedClosing: 100, difference: 0 }, '2026-12-14');
+  assert.equal(draft.entered, false);
+  const done = buildCashReconciliationStatus(
+    { status: 'approved', countedClosing: 4900, expectedClosing: 4950, difference: -50,
+      submittedByName: 'Sabtain', submittedAt: '2026-12-14T23:40:00+05:00' }, '2026-12-14');
+  assert.equal(done.label, 'Cash Reconciled');
+  assert.equal(done.differenceLabel, 'short');
+  assert.equal(done.reconciledBy, 'Sabtain');
+  const meter = { id: 'm1', utilityType: 'electricity', isActive: true, name: 'Main',
+    billingCycleStartDate: '2026-12-01', lastBilledReading: 1000,
+    tariffMode: 'effective', effectiveRate: 50 };
+  const entered = buildElectricity([meter], [
+    { meterId: 'm1', readingDate: '2026-12-13', readingValue: 1295 },
+    { meterId: 'm1', readingDate: '2026-12-14', readingValue: 1320,
+      createdAt: '2026-12-14T23:35:00+05:00' }], [], '2026-12-14');
+  assert.equal(entered.readingEntered, true);
+  assert.equal(entered.readingLabel, 'Electricity Units Added');
+  assert.equal(entered.readings[0].unitsThatDay, 25);
+  const notEntered = buildElectricity([meter], [
+    { meterId: 'm1', readingDate: '2026-12-13', readingValue: 1295 }], [], '2026-12-14');
+  assert.equal(notEntered.readingEntered, false);
+  assert.equal(notEntered.readingLabel, 'ELECTRICITY UNITS NOT ADDED');
+});

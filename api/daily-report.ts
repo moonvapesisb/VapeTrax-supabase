@@ -65,7 +65,8 @@ function deadStatusOf(stock: number, deadLevel: number | null,
 }
 
 /** Top-10 urgent stock alerts + counts, as of end of report day (nowMs). */
-export function buildStockAlerts(products: any[], sales: any[], nowMs: number) {
+export function buildStockAlerts(products: any[], sales: any[], nowMs: number,
+  extraUsage: any[] = [], reportDate?: string) {
   const byId = new Map(products.map((p) => [p.id, p]));
   const usage = new Map<string, { qty14: number; qty28: number }>();
   for (const s of sales) {
@@ -84,6 +85,16 @@ export function buildStockAlerts(products: any[], sales: any[], nowMs: number) {
       if (ageDays <= 14) e.qty14 += q;
       usage.set(item.productId, e);
     }
+  }
+  for (const u of extraUsage || []) {
+    if (!u?.productId || num(u.quantity) <= 0 || !u.usageDate) continue;
+    const t = Date.parse(`${String(u.usageDate).slice(0, 10)}T12:00:00+05:00`);
+    const ageDays = (nowMs - t) / 86400000;
+    if (!Number.isFinite(t) || ageDays < 0 || ageDays > 28) continue;
+    const e = usage.get(u.productId) || { qty14: 0, qty28: 0 };
+    e.qty28 += num(u.quantity);
+    if (ageDays <= 14) e.qty14 += num(u.quantity);
+    usage.set(u.productId, e);
   }
   const rows = products.map((p) => {
     const isELiquid = p.category === 'e-liquid';
@@ -104,20 +115,490 @@ export function buildStockAlerts(products: any[], sales: any[], nowMs: number) {
     b.qty28 - a.qty28);
   const urgent = rows.filter((r) => r.status === 'stockout' ||
     r.status === 'belowDead' || r.status === 'critical' || r.status === 'low');
+  const mapRow = (r: any) => ({
+    product: r.product, category: r.category, stock: r.stock, unit: r.unit,
+    deadLevel: r.deadLevel, qtyUsed28: Math.round(r.qty28 * 100) / 100,
+    daysLeft: r.daysLeft === null ? null : Math.round(r.daysLeft * 10) / 10,
+    daysLeftApprox: r.daysLeft === null ? null : Math.ceil(r.daysLeft),
+    projectedStockoutDate: r.daysLeft === null || !reportDate ? null
+      : addDaysKey(reportDate, Math.floor(r.daysLeft)),
+    avgDailyUse: Math.round(r.daily * 100) / 100,
+    status: r.status, suggestedReorder: r.suggestedReorder,
+    reorderQty: r.suggestedReorder,
+    countdown: r.daysLeft === null ? null
+      : r.stock <= 0 ? 'Out of stock now'
+      : `Approx ${Math.ceil(r.daysLeft)} day${Math.ceil(r.daysLeft) === 1 ? '' : 's'} left at recent usage`,
+  });
+  const urgentWatch = rows.filter((r) => r.stock <= 0 ||
+    (r.daysLeft !== null && r.daysLeft <= 7))
+    .sort((a, b) => (a.daysLeft ?? 0) - (b.daysLeft ?? 0) || b.qty28 - a.qty28);
+  const topUsed = [...rows].filter((r) => r.qty28 > 0)
+    .sort((a, b) => b.qty28 - a.qty28).slice(0, 10);
+  const counts = {
+    stockout: rows.filter((r) => r.status === 'stockout').length,
+    belowDeadLevel: rows.filter((r) => r.status === 'belowDead').length,
+    critical: rows.filter((r) => r.status === 'critical').length,
+    low: rows.filter((r) => r.status === 'low').length,
+  };
   return {
-    stockAlerts: urgent.slice(0, 10).map((r) => ({
-      product: r.product, category: r.category, stock: r.stock, unit: r.unit,
-      deadLevel: r.deadLevel,
-      daysLeft: r.daysLeft === null ? null : Math.round(r.daysLeft * 10) / 10,
-      avgDailyUse: Math.round(r.daily * 100) / 100,
-      status: r.status, suggestedReorder: r.suggestedReorder,
-    })),
-    stockAlertCounts: {
-      stockout: rows.filter((r) => r.status === 'stockout').length,
-      belowDeadLevel: rows.filter((r) => r.status === 'belowDead').length,
-      critical: rows.filter((r) => r.status === 'critical').length,
-      low: rows.filter((r) => r.status === 'low').length,
+    stockAlerts: urgent.slice(0, 10).map(mapRow),
+    stockAlertCounts: counts,
+    inventoryWatch: {
+      usageWindowDays: 28,
+      method: 'Avg daily use = 60% last-14-day rate + 40% last-28-day rate; sales + employee allowance usage; approx days = stock / avg daily use, recalculated daily.',
+      urgent: urgentWatch.slice(0, 15).map(mapRow),
+      urgentCount: urgentWatch.length,
+      topUsed: topUsed.map(mapRow),
+      counts,
     },
+  };
+}
+
+
+// --- Shareholder report sections (14 Dec 2026 structure) ---
+const MONTH_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+export const addDaysKey = (date: string, days: number) => {
+  const d = new Date(Date.parse(`${date}T12:00:00Z`) + days * 86400000);
+  return d.toISOString().slice(0, 10);
+};
+const diffDaysKey = (a: string, b: string) =>
+  Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86400000);
+const monthLabelOf = (date: string) =>
+  `${MONTH_NAMES[Number(date.slice(5, 7)) - 1]} ${date.slice(0, 4)}`;
+const serviceLabel = (start: any, end: any) => {
+  if (!start) return null;
+  const s = String(start).slice(0, 10); const e = end ? String(end).slice(0, 10) : null;
+  if (s.slice(8) === '01' && e && s.slice(0, 7) === e.slice(0, 7)) return monthLabelOf(s);
+  return e && e !== s ? `${s} to ${e}` : s;
+};
+function recurringService(due: string, frequency: string, offsetRaw: any) {
+  const offset = [-1, 0, 1].includes(Number(offsetRaw)) ? Number(offsetRaw) : 0;
+  if (frequency === 'weekly') {
+    const start = offset < 0 ? addDaysKey(due, -7) : offset > 0 ? due : addDaysKey(due, -6);
+    const end = offset < 0 ? addDaysKey(due, -1) : offset > 0 ? addDaysKey(due, 6) : due;
+    return { start, end, label: `${start} to ${end}`, expenseDate: offset > 0 ? start : end };
+  }
+  const [y, m] = due.slice(0, 7).split('-').map(Number);
+  const total = y * 12 + (m - 1) + offset;
+  const sy = Math.floor(total / 12); const sm = (total % 12) + 1;
+  const start = `${sy}-${String(sm).padStart(2, '0')}-01`;
+  const endDay = new Date(Date.UTC(sy, sm, 0)).getUTCDate();
+  const end = `${sy}-${String(sm).padStart(2, '0')}-${String(endDay).padStart(2, '0')}`;
+  return { start, end, label: monthLabelOf(start),
+    expenseDate: offset < 0 ? end : offset > 0 ? start : due };
+}
+function nextRecurringDue(due: string, frequency: string, dueDay: any) {
+  if (frequency === 'weekly') return addDaysKey(due, 7);
+  const [y, m, d] = due.split('-').map(Number);
+  const ny = m === 12 ? y + 1 : y; const nm = m === 12 ? 1 : m + 1;
+  const last = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
+  const day = Math.min(num(dueDay) || d, last);
+  return `${ny}-${String(nm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** Own-shop cash position. Hostelcity Askari combined is separate and
+ * never added into ownTotal (which uses Hostelcity share only). */
+export function buildCashPosition(accounts: any[], bankGroupOther: any, shopKey: string) {
+  const clsOf = (a: any) => a.accountClass ||
+    (a.type === 'shopCash' ? 'cash' : a.type === 'primaryOnline' ? 'online'
+      : /payable/i.test(String(a.name || '')) ? 'currentLiability'
+      : /receivable/i.test(String(a.name || '')) ? 'otherCurrentAsset' : 'online');
+  const isAskari = (a: any) => !!a.bankGroupKey || /askari/i.test(String(a.name || ''));
+  const rows = (accounts || []).filter((a) => ['cash', 'online'].includes(clsOf(a)))
+    .map((a) => {
+      const own = round2(num(a.balance));
+      const entry: any = { name: a.name, type: a.type, accountClass: clsOf(a),
+        balance: own, ownShare: own, isAskari: isAskari(a) };
+      if (bankGroupOther && a.id === bankGroupOther.ownId) {
+        entry.otherShare = round2(bankGroupOther.otherShare);
+        entry.otherShopName = bankGroupOther.otherShopName;
+        entry.combinedBalance = round2(own + bankGroupOther.otherShare);
+      }
+      return entry;
+    });
+  const cashInHand = round2(rows.filter((r) => r.accountClass === 'cash')
+    .reduce((s, r) => s + r.balance, 0));
+  const onlineExcludingAskari = round2(rows
+    .filter((r) => r.accountClass === 'online' && !r.isAskari)
+    .reduce((s, r) => s + r.balance, 0));
+  const askariOwnShare = round2(rows.filter((r) => r.isAskari)
+    .reduce((s, r) => s + r.balance, 0));
+  const combinedRow = rows.find((r) => r.combinedBalance !== undefined);
+  return {
+    cashInHand, onlineExcludingAskari,
+    online: round2(onlineExcludingAskari + askariOwnShare),
+    askariOwnShare,
+    askariOtherShare: shopKey === 'hostelcity' && combinedRow
+      ? combinedRow.otherShare : null,
+    askariOtherShopName: shopKey === 'hostelcity' && combinedRow
+      ? combinedRow.otherShopName : null,
+    askariCombinedTotal: shopKey === 'hostelcity' && combinedRow
+      ? combinedRow.combinedBalance : null,
+    ownTotal: round2(cashInHand + onlineExcludingAskari + askariOwnShare),
+    accounts: rows,
+    note: shopKey === 'hostelcity'
+      ? 'Askari combined total is for bank reconciliation only; own total uses Hostelcity share only.'
+      : 'Askari shows this shop share only.',
+  };
+}
+
+function tariffConfigured(m: any): boolean {
+  if (m.tariffMode === 'effective') return num(m.effectiveRate) > 0;
+  if (m.tariffMode === 'slab') return Array.isArray(m.slabs) &&
+    m.slabs.some((s: any) => num(s?.rate) > 0);
+  return num(m.flatRate) > 0;
+}
+function estimateElectricity(units: number, m: any): number | null {
+  if (!tariffConfigured(m)) return null;
+  const u = Math.max(0, units);
+  if (m.tariffMode === 'effective') {
+    return round2(Math.max(u * num(m.effectiveRate), num(m.minimumBill)));
+  }
+  let energy = 0;
+  if (m.tariffMode === 'slab') {
+    let lower = 0;
+    for (const slab of (m.slabs || [])) {
+      const upper = slab.upTo === null || slab.upTo === undefined ? u : Math.min(u, num(slab.upTo));
+      energy += Math.max(0, upper - lower) * Math.max(0, num(slab.rate));
+      if (slab.upTo !== null && slab.upTo !== undefined) lower = Math.max(lower, num(slab.upTo));
+    }
+  } else energy = u * Math.max(0, num(m.flatRate));
+  const subtotal = energy + u * num(m.fuelAdjustmentPerUnit) +
+    num(m.fixedCharges) + num(m.otherCharges);
+  return round2(Math.max(subtotal * (1 + num(m.taxPercent) / 100), num(m.minimumBill)));
+}
+
+/** Electricity for current billing cycle (billingCycleStartDate, else
+ * lastBillDate, else calendar month). Day units only from a real
+ * 1-day reading interval; multi-day usage is never split/guessed. */
+export function buildElectricity(meters: any[], readings: any[],
+  actualBills: any[], dateStr: string) {
+  const active = (meters || []).filter((m) => m.utilityType === 'electricity' && m.isActive !== false);
+  if (!active.length) return {
+    status: 'setup_missing', date: dateStr, periodLabel: null,
+    message: 'Electricity setup missing: no active electricity meter. Add meter, last bill/reading and tariff in Utilities.',
+    dayUnits: null, dayAmountEstimated: null, totalUnitsTillDate: null,
+    totalAmountEstimated: null, averageUnitsPerDay: null,
+    maximumDay: null, meters: [], readingEntered: false,
+    readingStatus: 'not_entered',
+    readingLabel: 'ELECTRICITY UNITS NOT ADDED', readings: [],
+  };
+  const meterRows = active.map((m) => {
+    const cycleStart = String(m.billingCycleStartDate || m.lastBillDate ||
+      `${dateStr.slice(0, 8)}01`).slice(0, 10);
+    const baselineReading = num(m.lastBilledReading);
+    const rows = (readings || []).filter((r) => r.meterId === m.id &&
+      String(r.readingDate).slice(0, 10) <= dateStr)
+      .map((r) => ({ date: String(r.readingDate).slice(0, 10), value: num(r.readingValue), enteredAt: r.updatedAt || r.createdAt || null }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const latest = rows.length ? rows[rows.length - 1] : null;
+    const points = [{ date: cycleStart, value: baselineReading },
+      ...rows.filter((r) => r.date > cycleStart)];
+    const intervals = [];
+    for (let i = 1; i < points.length; i++) {
+      const days = diffDaysKey(points[i - 1].date, points[i].date);
+      if (days <= 0) continue;
+      const units = round2(points[i].value - points[i - 1].value);
+      intervals.push({ fromDate: points[i - 1].date, toDate: points[i].date,
+        days, units, unitsPerDay: round2(units / days) });
+    }
+    const dayInterval = intervals.find((i) => i.toDate === dateStr && i.days === 1);
+    const latestInterval = intervals.length ? intervals[intervals.length - 1] : null;
+    const totalUnits = latest && latest.date >= cycleStart
+      ? round2(Math.max(0, latest.value - baselineReading)) : null;
+    const elapsedDays = latest ? Math.max(0, diffDaysKey(cycleStart, latest.date)) : 0;
+    const oneDay = intervals.filter((i) => i.days === 1);
+    const maximumDay = oneDay.length
+      ? oneDay.reduce((best, i) => i.units > best.units ? i : best)
+      : null;
+    const totalAmount = totalUnits === null ? null : estimateElectricity(totalUnits, m);
+    const dayAmount = dayInterval && totalUnits !== null && totalAmount !== null
+      ? round2(totalAmount - (estimateElectricity(
+          Math.max(0, totalUnits - dayInterval.units), m) ?? totalAmount))
+      : null;
+    const actual = (actualBills || []).filter((b) => b.meterId === m.id &&
+      String(b.periodEnd).slice(0, 10) <= dateStr)
+      .sort((a, b) => String(b.periodEnd).localeCompare(String(a.periodEnd)))[0];
+    const issues = [];
+    if (!latest) issues.push('No meter reading recorded in current cycle.');
+    else if (latest.date < dateStr) issues.push(`Latest reading is ${latest.date}; report-day reading missing.`);
+    if (latest && !dayInterval) issues.push('Day units unavailable: no consecutive-day reading ending on report date.');
+    if (!tariffConfigured(m)) issues.push('Tariff not configured; amount not estimated.');
+    return {
+      meterId: m.id, name: m.name, providerName: m.providerName || null,
+      cycleStart, cycleEnd: m.nextBillDate ? String(m.nextBillDate).slice(0, 10) : null,
+      periodLabel: `Current billing cycle from ${cycleStart} to ${latest?.date || dateStr}`,
+      baselineReading, latestReading: latest,
+      dayUnits: dayInterval ? dayInterval.units : null,
+      dayAmountEstimated: dayAmount,
+      totalUnitsTillDate: totalUnits, totalAmountEstimated: totalAmount,
+      amountBasis: totalAmount === null ? null : 'estimated from configured tariff',
+      averageUnitsPerDay: totalUnits !== null && elapsedDays > 0
+        ? round2(totalUnits / elapsedDays) : null,
+      elapsedDays,
+      maximumDay: maximumDay ? { date: maximumDay.toDate, units: maximumDay.units,
+        amountEstimated: totalUnits !== null && totalAmount !== null
+          ? round2(totalAmount - (estimateElectricity(
+              Math.max(0, totalUnits - maximumDay.units), m) ?? totalAmount)) : null } : null,
+      latestInterval, tariffConfigured: tariffConfigured(m),
+      latestActualBill: actual ? { periodStart: String(actual.periodStart).slice(0, 10),
+        periodEnd: String(actual.periodEnd).slice(0, 10),
+        unitsBilled: num(actual.unitsBilled), amount: num(actual.amount),
+        dueDate: actual.dueDate ? String(actual.dueDate).slice(0, 10) : null } : null,
+      issues,
+    };
+  });
+  const sumOrNull = (key: string) => meterRows.some((r: any) => r[key] === null)
+    ? null : round2(meterRows.reduce((s: number, r: any) => s + num(r[key]), 0));
+  const maxRow = meterRows.filter((r) => r.maximumDay)
+    .sort((a, b) => (b.maximumDay!.units - a.maximumDay!.units))[0];
+  return {
+    status: meterRows.every((r) => !r.issues.length) ? 'ok' : 'partial',
+    date: dateStr,
+    periodLabel: meterRows.map((r) => r.periodLabel).join('; '),
+    message: meterRows.flatMap((r) => r.issues).join(' ') || null,
+    dayUnits: sumOrNull('dayUnits'),
+    dayAmountEstimated: sumOrNull('dayAmountEstimated'),
+    totalUnitsTillDate: sumOrNull('totalUnitsTillDate'),
+    totalAmountEstimated: sumOrNull('totalAmountEstimated'),
+    averageUnitsPerDay: sumOrNull('averageUnitsPerDay'),
+    maximumDay: maxRow?.maximumDay || null,
+    readingEntered: meterRows.every((r) => r.latestReading?.date === dateStr),
+    readingStatus: meterRows.every((r) => r.latestReading?.date === dateStr)
+      ? 'entered' : 'not_entered',
+    readingLabel: meterRows.every((r) => r.latestReading?.date === dateStr)
+      ? 'Electricity Units Added' : 'ELECTRICITY UNITS NOT ADDED',
+    readings: meterRows.map((r) => ({ meterName: r.name,
+      readingDate: r.latestReading?.date || null,
+      readingValue: r.latestReading?.value ?? null,
+      unitsThatDay: r.dayUnits,
+      enteredAt: (r.latestReading as any)?.enteredAt || null })),
+    meters: meterRows,
+  };
+}
+
+function creditPartOf(s: any): number {
+  if (s.paymentMethod === 'credit') return num(s.totalAmount);
+  if (s.paymentMethod !== 'split') return 0;
+  const split = typeof s.splitAmounts === 'string'
+    ? (() => { try { return JSON.parse(s.splitAmounts); } catch { return {}; } })()
+    : (s.splitAmounts || {});
+  return num(split.credit);
+}
+function parseItems(items: any): any[] {
+  if (Array.isArray(items)) return items;
+  if (typeof items === 'string') { try { return JSON.parse(items) || []; } catch { return []; } }
+  return [];
+}
+
+/** Employee allowance month-to-date. Linked employeeKey profiles are
+ * combined across shops for used/remaining/over; day and this-shop
+ * usage are shown separately. Codes/hashes are never selected. */
+export function buildEmployeeAllowance(input: {
+  profiles: any[]; linkedProfiles: any[]; usage: any[]; sales: any[];
+  customers: any[]; products: any[]; dateStr: string; shopId: string;
+}) {
+  const { profiles, linkedProfiles, usage, sales, customers, products, dateStr, shopId } = input;
+  const month = dateStr.slice(0, 7);
+  if (!profiles.length) return { status: 'setup_missing', month,
+    message: 'No active employee allowance profiles in this shop.', employees: [],
+    totals: { overMl: 0, overCoils: 0, amountPayableMonth: 0 } };
+  const categoryById = new Map(products.map((p) => [p.id, String(p.category || '').toLowerCase()]));
+  const employees = profiles.map((profile) => {
+    const linked = profile.employeeKey
+      ? linkedProfiles.filter((p) => p.employeeKey === profile.employeeKey)
+      : [profile];
+    const allowanceIds = new Set(linked.map((p) => p.id));
+    const customerIds = new Set(linked.map((p) => p.customerId));
+    type Entry = { date: string; shopId: string; ml: number; coils: number;
+      storedPayable: number | null; mlRate: number; coilRate: number; sort: string };
+    const entries: Entry[] = [];
+    for (const u of usage || []) {
+      const d = String(u.usageDate).slice(0, 10);
+      if (!allowanceIds.has(u.allowanceId) || d.slice(0, 7) !== month || d > dateStr) continue;
+      entries.push({ date: d, shopId: u.shopId,
+        ml: u.kind === 'ml' ? num(u.quantity) : 0,
+        coils: u.kind === 'coil' ? num(u.quantity) : 0,
+        storedPayable: u.amountPayable === null || u.amountPayable === undefined
+          ? null : num(u.amountPayable),
+        mlRate: 0, coilRate: 0, sort: `${d}|${u.createdAt || ''}|${u.id}` });
+    }
+    for (const s of sales || []) {
+      if (!customerIds.has(s.customerId) || creditPartOf(s) <= 0 || s.paymentMethod === 'return') continue;
+      const d = new Date(s.saleDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' });
+      if (d.slice(0, 7) !== month || d > dateStr) continue;
+      let ml = 0, coils = 0, mlValue = 0, coilValue = 0;
+      for (const item of parseItems(s.items)) {
+        const cat = String(item.category || categoryById.get(item.productId) || '').toLowerCase();
+        const qty = num(item.quantity) || 1;
+        const line = item.totalPrice !== undefined ? num(item.totalPrice)
+          : num(item.unitPrice ?? item.price) * qty;
+        let itemMl = 0;
+        if (cat === 'e-liquid') {
+          if (item.saleType === 'full_bottle') itemMl = qty * (num(item.bottleSize) || 30);
+          else if (item.saleType === 'refill') itemMl = qty * num(item.refillAmount);
+          else itemMl = qty;
+        }
+        ml += itemMl; if (itemMl > 0) mlValue += line;
+        if (cat === 'coil' || cat === 'coils' ||
+            (!cat && /\bcoil\b|\bpod\b|\bcart\b/i.test(String(item.productName || item.name || '')))) {
+          coils += qty; coilValue += line;
+        }
+      }
+      if (ml <= 0 && coils <= 0) continue;
+      entries.push({ date: d, shopId: s.shopId, ml: round2(ml), coils,
+        storedPayable: null,
+        mlRate: ml > 0 ? mlValue / ml : 0,
+        coilRate: coils > 0 ? coilValue / coils : 0,
+        sort: `${d}|${s.saleDate}|${s.id}` });
+    }
+    entries.sort((a, b) => a.sort.localeCompare(b.sort));
+    const mlLimit = num(profile.monthlyMlAllowance);
+    const coilLimit = profile.coilBenefitType === 'none' ? 0 : num(profile.coilMonthlyLimit);
+    let mlUsed = 0, coilsUsed = 0;
+    const totals = { dayMl: 0, dayCoils: 0, dayPayable: 0,
+      shopMl: 0, shopCoils: 0, shopPayable: 0, payable: 0, overCharge: 0 };
+    for (const e of entries) {
+      const mlWithin = Math.max(0, Math.min(e.ml, mlLimit - mlUsed));
+      const coilsWithin = Math.max(0, Math.min(e.coils, coilLimit - coilsUsed));
+      const mlOver = Math.max(0, e.ml - mlWithin);
+      const coilsOver = Math.max(0, e.coils - coilsWithin);
+      mlUsed = round2(mlUsed + e.ml); coilsUsed += e.coils;
+      const custom = profile.overuseChargeMode !== 'sale_price';
+      const mlRate = custom ? Math.max(0, profile.customOverMlRate == null
+        ? 90 : num(profile.customOverMlRate)) : e.mlRate;
+      const coilRate = custom && profile.customOverCoilAmount != null
+        ? Math.max(0, num(profile.customOverCoilAmount)) : e.coilRate;
+      const benefit = coilsWithin * num(profile.coilPrice);
+      const over = mlOver * mlRate + coilsOver * coilRate;
+      const payable = e.storedPayable !== null ? e.storedPayable : benefit + over;
+      totals.payable = round2(totals.payable + payable);
+      totals.overCharge = round2(totals.overCharge +
+        (e.storedPayable !== null ? Math.max(0, payable - benefit) : over));
+      if (e.shopId === shopId) {
+        totals.shopMl = round2(totals.shopMl + e.ml);
+        totals.shopCoils += e.coils;
+        totals.shopPayable = round2(totals.shopPayable + payable);
+        if (e.date === dateStr) {
+          totals.dayMl = round2(totals.dayMl + e.ml);
+          totals.dayCoils += e.coils;
+          totals.dayPayable = round2(totals.dayPayable + payable);
+        }
+      }
+    }
+    const customer = customers.find((c) => c.id === profile.customerId);
+    return {
+      employeeName: profile.employeeName, employeeKey: profile.employeeKey || null,
+      scope: linked.length > 1 ? 'combined_shops' : 'this_shop',
+      linkedShops: linked.length,
+      mlAllowance: mlLimit, mlUsed, mlRemaining: round2(Math.max(0, mlLimit - mlUsed)),
+      mlOver: round2(Math.max(0, mlUsed - mlLimit)),
+      coilLimit, coilsUsed, coilsRemaining: Math.max(0, coilLimit - coilsUsed),
+      coilsOver: Math.max(0, coilsUsed - coilLimit),
+      amountPayableMonth: totals.payable, overChargeMonth: totals.overCharge,
+      outstandingCreditThisShop: customer ? round2(num(customer.creditBalance)) : null,
+      dayThisShop: { ml: totals.dayMl, coils: totals.dayCoils,
+        amountPayable: totals.dayPayable },
+      monthThisShop: { ml: totals.shopMl, coils: totals.shopCoils,
+        amountPayable: totals.shopPayable },
+    };
+  });
+  return { status: 'ok', month, message: null, employees,
+    totals: {
+      overMl: round2(employees.reduce((s, e) => s + e.mlOver, 0)),
+      overCoils: employees.reduce((s, e) => s + e.coilsOver, 0),
+      amountPayableMonth: round2(employees.reduce((s, e) => s + e.amountPayableMonth, 0)),
+    } };
+}
+
+/** Next-7-days recurring cash need: generated unpaid recurring bills
+ * due in window (plus overdue) + template occurrences not generated,
+ * deduped by template+dueDate. Cash compared with own available. */
+export function buildUpcomingRecurring(input: {
+  bills: any[]; templates: any[]; vendors: any[];
+  dateStr: string; availableCash: number;
+}) {
+  const { bills, templates, vendors, dateStr, availableCash } = input;
+  const windowStart = addDaysKey(dateStr, 1);
+  const windowEnd = addDaysKey(dateStr, 7);
+  const vendorName = new Map(vendors.map((v) => [v.id, v.name]));
+  const generatedKeys = new Set<string>();
+  const items: any[] = [];
+  for (const b of bills || []) {
+    if (!b.recurringTemplateId || b.status === 'paid' || b.status === 'void') continue;
+    const due = b.dueDate ? String(b.dueDate).slice(0, 10) : null;
+    if (!due || due > windowEnd) continue;
+    generatedKeys.add(`${b.recurringTemplateId}|${due}`);
+    const balance = round2(Math.max(0, num(b.amount) - num(b.amountPaid)));
+    if (balance <= 0) continue;
+    items.push({ name: b.description, vendor: vendorName.get(b.vendorId) || null,
+      category: b.category, amount: balance, grossAmount: round2(num(b.amount)),
+      amountPaid: round2(num(b.amountPaid)), dueDate: due,
+      expensePeriod: serviceLabel(b.servicePeriodStart, b.servicePeriodEnd),
+      expenseDate: b.expenseDate ? String(b.expenseDate).slice(0, 10) : null,
+      source: 'generated_bill', overdue: due < windowStart,
+      recurringTemplateId: b.recurringTemplateId });
+  }
+  for (const t of templates || []) {
+    if (t.isActive === false || !t.nextDueDate) continue;
+    let due = String(t.nextDueDate).slice(0, 10);
+    for (let guard = 0; guard < 60 && due <= windowEnd; guard++) {
+      if (!generatedKeys.has(`${t.id}|${due}`)) {
+        const service = recurringService(due, t.frequency, t.expensePeriodOffset);
+        items.push({ name: t.description, vendor: vendorName.get(t.vendorId) || null,
+          category: t.category, amount: round2(num(t.amount)),
+          grossAmount: round2(num(t.amount)), amountPaid: 0, dueDate: due,
+          expensePeriod: service.label, expenseDate: service.expenseDate,
+          source: 'recurring_template', overdue: due < windowStart,
+          recurringTemplateId: t.id });
+      }
+      due = nextRecurringDue(due, t.frequency, t.dueDay);
+    }
+  }
+  items.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || b.amount - a.amount);
+  let cumulative = 0;
+  for (const item of items) {
+    cumulative = round2(cumulative + item.amount);
+    item.cumulativeDue = cumulative;
+    item.cashAfter = round2(availableCash - cumulative);
+    item.cashOverShort = item.cashAfter;
+  }
+  const byDueDate = [...new Set(items.map((i) => i.dueDate))].map((dueDate) => {
+    const rows = items.filter((i) => i.dueDate === dueDate);
+    const last = rows[rows.length - 1];
+    return { dueDate, amountDue: round2(rows.reduce((s, i) => s + i.amount, 0)),
+      cumulativeDue: last.cumulativeDue, cashAfter: last.cashAfter,
+      cashOverShort: last.cashAfter };
+  });
+  const totalDue = round2(items.reduce((s, i) => s + i.amount, 0));
+  return { windowStart, windowEnd, days: 7, includesOverdue: true,
+    availableCash: round2(availableCash), totalDue,
+    cashOverShort: round2(availableCash - totalDue),
+    shortfall: round2(Math.max(0, totalDue - availableCash)),
+    surplus: round2(Math.max(0, availableCash - totalDue)),
+    items, byDueDate };
+}
+
+
+
+/** Day-end cash reconciliation status for report date. Only submitted/
+ * approved counts as reconciled; draft/missing is a red warning. */
+export function buildCashReconciliationStatus(row: any, dateStr: string) {
+  const done = !!row && ['submitted', 'approved'].includes(String(row.status));
+  return {
+    date: dateStr,
+    entered: done,
+    status: done ? 'reconciled' : row ? 'draft_not_submitted' : 'not_entered',
+    label: done ? 'Cash Reconciled' : 'CASH NOT RECONCILED',
+    countedCash: row ? num(row.countedClosing) : null,
+    expectedCash: row ? num(row.expectedClosing) : null,
+    difference: row ? num(row.difference) : null,
+    differenceLabel: !row ? null : num(row.difference) === 0 ? 'reconciled'
+      : num(row.difference) < 0 ? 'short' : 'excess',
+    reason: row?.reason || null,
+    reconciledBy: row?.submittedByName || null,
+    reconciledAt: row?.submittedAt || row?.updatedAt || row?.createdAt || null,
+    accountName: row?.accountName || null,
   };
 }
 
@@ -283,6 +764,11 @@ export default async function handler(req: any, res: any) {
         if (!data || data.length < 1000) return out;
       }
     }
+    async function safeFetchAll(table: string, columns: string,
+      apply: (q: any) => any): Promise<any[]> {
+      try { return await fetchAll(table, columns, apply); }
+      catch { return []; }
+    }
     const reportEndMs = new Date(endIso).getTime();
     const since28Iso = new Date(reportEndMs - 28 * 86400000).toISOString();
     const [products, usageSales] = await Promise.all([
@@ -292,8 +778,12 @@ export default async function handler(req: any, res: any) {
       fetchAll('sales', 'paymentMethod,saleDate,items',
         (q) => q.eq('shopId', shopId).gte('saleDate', since28Iso).lte('saleDate', endIso)),
     ]);
-    const { stockAlerts, stockAlertCounts } =
-      buildStockAlerts(products, usageSales, reportEndMs);
+    const allowanceUsage28 = await safeFetchAll('allowance_usage',
+      'productId,quantity,kind,usageDate',
+      (q) => q.eq('shopId', shopId)
+        .gte('usageDate', addDaysKey(dateStr, -28)).lte('usageDate', dateStr));
+    const { stockAlerts, stockAlertCounts, inventoryWatch } =
+      buildStockAlerts(products, usageSales, reportEndMs, allowanceUsage28, dateStr);
 
     // Bank-group (Askari) total: when this shop is the total host, its
     // Askari entry reports the full bank total with the share derivation,
@@ -330,32 +820,67 @@ export default async function handler(req: any, res: any) {
       } catch { /* bank-group columns not present yet */ }
     }
 
-    const cashAccounts = (accounts || [])
-      .filter((a: any) => {
-        const cls = a.accountClass ||
-          (a.type === 'shopCash' ? 'cash'
-            : a.type === 'primaryOnline' ? 'online'
-            : /payable/i.test(String(a.name || '')) ? 'currentLiability'
-            : /receivable/i.test(String(a.name || '')) ? 'otherCurrentAsset'
-            : 'online');
-        return cls === 'cash' || cls === 'online';
-      })
-      .map((a: any) => {
-        const entry: any = {
-          name: a.name,
-          type: a.type,
-          accountClass: a.accountClass || (a.type === 'shopCash' ? 'cash' : 'online'),
-          balance: num(a.balance),
-        };
-        if (bankGroupOther && a.id === bankGroupOther.ownId) {
-          entry.balance = bankGroupOther.ownShare + bankGroupOther.otherShare;
-          entry.ownShare = bankGroupOther.ownShare;
-          entry.otherShare = bankGroupOther.otherShare;
-          entry.otherShopName = bankGroupOther.otherShopName;
-        }
-        return entry;
-      });
-    const cashTotal = cashAccounts.reduce((sum: number, a: any) => sum + a.balance, 0);
+    const cashPosition = buildCashPosition(accounts || [], bankGroupOther, shopKey);
+    const cashAccounts = cashPosition.accounts;
+    const cashTotal = cashPosition.ownTotal;
+
+    // New shareholder sections. Optional tables fail soft to explicit
+    // setup-missing/empty sections; report never breaks on them.
+    const [utilityMeters, utilityReadings, utilityBills] = await Promise.all([
+      safeFetchAll('utility_meters', '*', (q) => q.eq('shopId', shopId)),
+      safeFetchAll('utility_readings', '*',
+        (q) => q.eq('shopId', shopId).lte('readingDate', dateStr)),
+      safeFetchAll('utility_bills', '*',
+        (q) => q.eq('shopId', shopId).lte('periodEnd', dateStr)),
+    ]);
+    const electricity = buildElectricity(
+      utilityMeters, utilityReadings, utilityBills, dateStr);
+
+    const allowanceCols = 'id,shopId,customerId,employeeName,employeeKey,monthlyMlAllowance,coilBenefitType,coilMonthlyLimit,coilPrice,isActive,overuseChargeMode,customOverMlRate,customOverCoilAmount';
+    const allowanceProfiles = (await safeFetchAll('employee_allowances',
+      allowanceCols, (q) => q.eq('shopId', shopId).eq('isActive', true)))
+      .sort((a: any, b: any) => String(a.employeeName).localeCompare(String(b.employeeName)));
+    const employeeKeys = [...new Set(allowanceProfiles
+      .map((p: any) => p.employeeKey).filter(Boolean))];
+    const linkedProfiles = employeeKeys.length
+      ? await safeFetchAll('employee_allowances', allowanceCols,
+          (q) => q.in('employeeKey', employeeKeys).eq('isActive', true))
+      : allowanceProfiles;
+    const linkedAllowanceIds = [...new Set(linkedProfiles.map((p: any) => p.id))];
+    const linkedCustomerIds = [...new Set(linkedProfiles.map((p: any) => p.customerId))];
+    const [allowanceUsageMonth, allowanceSalesMonth, allowanceCustomers] =
+      await Promise.all([
+        linkedAllowanceIds.length ? safeFetchAll('allowance_usage',
+          'id,shopId,allowanceId,customerId,usageDate,kind,quantity,amountPayable,benefitCharge,overCharge,createdAt',
+          (q) => q.in('allowanceId', linkedAllowanceIds)
+            .gte('usageDate', monthStart).lte('usageDate', dateStr)) : [],
+        linkedCustomerIds.length ? safeFetchAll('sales',
+          'id,shopId,customerId,paymentMethod,totalAmount,splitAmounts,items,saleDate',
+          (q) => q.in('customerId', linkedCustomerIds)
+            .gte('saleDate', monthBounds.startIso).lte('saleDate', endIso)) : [],
+        linkedCustomerIds.length ? safeFetchAll('customers',
+          'id,shopId,name,creditBalance',
+          (q) => q.in('id', linkedCustomerIds)) : [],
+      ]);
+    const employeeAllowance = buildEmployeeAllowance({
+      profiles: allowanceProfiles, linkedProfiles,
+      usage: allowanceUsageMonth, sales: allowanceSalesMonth,
+      customers: allowanceCustomers, products, dateStr, shopId,
+    });
+
+    const [recurringBills, recurringTemplates, vendors] = await Promise.all([
+      safeFetchAll('bills', '*', (q) => q.eq('shopId', shopId)
+        .in('status', ['unpaid', 'partly_paid'])
+        .not('recurringTemplateId', 'is', null)
+        .lte('dueDate', addDaysKey(dateStr, 7))),
+      safeFetchAll('recurring_bills', '*',
+        (q) => q.eq('shopId', shopId).eq('isActive', true)),
+      safeFetchAll('vendors', 'id,name', (q) => q.eq('shopId', shopId)),
+    ]);
+    const upcomingRecurring = buildUpcomingRecurring({
+      bills: recurringBills, templates: recurringTemplates, vendors,
+      dateStr, availableCash: cashPosition.ownTotal,
+    });
 
     // Account Reconciliation (Muse SQL 11): latest day-end cash
     // reconciliation for the report date + customer cash exchange
@@ -364,24 +889,24 @@ export default async function handler(req: any, res: any) {
     let customerCashExchange: any = null;
     let fundsAdded: any = null;
     let creditWaivers: any = null;
+    let cashReconciliationStatus: any = buildCashReconciliationStatus(null, dateStr);
     try {
       let { data: reconRows, error: reconError } = await supabase
         .from('cash_reconciliations')
-        .select('businessDate,accountName,openingBalance,cashSales,splitCashSales,onlineSalesInfo,cashExpenses,cashBillPayments,customerCashIn,customerCashOut,fundsAdded,expectedClosing,countedClosing,difference,reason,status,submittedByName')
+        .select('businessDate,accountName,openingBalance,cashSales,splitCashSales,onlineSalesInfo,cashExpenses,cashBillPayments,customerCashIn,customerCashOut,fundsAdded,expectedClosing,countedClosing,difference,reason,status,submittedByName,submittedAt,createdAt,updatedAt')
         .eq('shopId', shopId).eq('businessDate', dateStr)
-        .in('status', ['submitted', 'approved'])
         .order('submittedAt', { ascending: false }).limit(1);
       if (reconError) {
         // Pre-SQL15: fundsAdded column missing; retry without it.
         const retry = await supabase
           .from('cash_reconciliations')
-          .select('businessDate,accountName,openingBalance,cashSales,splitCashSales,onlineSalesInfo,cashExpenses,cashBillPayments,customerCashIn,customerCashOut,expectedClosing,countedClosing,difference,reason,status,submittedByName')
+          .select('businessDate,accountName,openingBalance,cashSales,splitCashSales,onlineSalesInfo,cashExpenses,cashBillPayments,customerCashIn,customerCashOut,expectedClosing,countedClosing,difference,reason,status,submittedByName,submittedAt,createdAt,updatedAt')
           .eq('shopId', shopId).eq('businessDate', dateStr)
-          .in('status', ['submitted', 'approved'])
           .order('submittedAt', { ascending: false }).limit(1);
         reconRows = retry.data as any; reconError = retry.error;
       }
-      if (!reconError && reconRows && reconRows.length) {
+      if (!reconError && reconRows && reconRows.length &&
+          ['submitted', 'approved'].includes(String((reconRows[0] as any).status))) {
         const r: any = reconRows[0];
         cashReconciliation = {
           businessDate: r.businessDate, accountName: r.accountName,
@@ -453,6 +978,10 @@ export default async function handler(req: any, res: any) {
           })),
         };
       }
+      if (!reconError) {
+        cashReconciliationStatus = buildCashReconciliationStatus(
+          reconRows && reconRows.length ? reconRows[0] : null, dateStr);
+      }
     } catch { /* reconciliation/fund tables not present yet */ }
 
     return res.status(200).json({
@@ -474,9 +1003,15 @@ export default async function handler(req: any, res: any) {
         total: round2(cashTotal),
         accounts: cashAccounts,
       },
+      cashPosition,
+      electricity,
+      employeeAllowance,
+      upcomingRecurring,
+      inventoryWatch,
       stockAlerts,
       stockAlertCounts,
       cashReconciliation,
+      cashReconciliationStatus,
       customerCashExchange,
       fundsAdded,
       creditWaivers,
