@@ -1,6 +1,8 @@
 import { supabase } from './supabase';
 import { fetchBills, fetchVendors, payBill, type BillRow } from './bills';
 import { fetchFundAdditions, type FundAddition } from './fundAdditions';
+import { fetchAllowanceProfiles, fetchManualCredits } from './allowances';
+import { fetchAllPages } from './fetchAllPages';
 import type {
   BalanceSheetLiabilityPayment,
   BalanceSheetOpeningEntry,
@@ -39,8 +41,12 @@ export async function fetchPayablesData(shopId: string): Promise<{
   liabilityPayments: LiabilityPayment[];
   liabilityCharges: any[];
   chartOfAccounts: any[];
+  credits: any[];
+  creditSales: any[];
+  allowanceProfiles: any[];
 }> {
-  const [bills, vendors, opening, funds, payments, charges, coa] = await Promise.all([
+  const [bills, vendors, opening, funds, payments, charges, coa,
+    credits, creditSales, allowanceProfiles] = await Promise.all([
     fetchBills(shopId),
     fetchVendors(shopId).catch(() => []),
     (supabase as any).from('balance_sheet_opening_entries')
@@ -62,6 +68,15 @@ export async function fetchPayablesData(shopId: string): Promise<{
     (supabase as any).from('chart_of_accounts').select('*').eq('shopId',shopId)
       .order('code')
       .then((r:any)=>{ if(r.error) throw new Error(r.error.message||'Chart of Accounts could not load. Run Muse SQL 19.'); return r.data??[]; }),
+    // Receivables detail: ledger entries + employee classification.
+    // Failures degrade to balance-only rows, never block Payables.
+    fetchManualCredits(shopId).catch(() => []),
+    fetchAllPages((from: number, to: number) => (supabase as any).from('sales')
+      .select('id,customerId,paymentMethod,totalAmount,splitAmounts,saleDate,saleDateClient')
+      .eq('shopId', shopId).not('customerId', 'is', null)
+      .in('paymentMethod', ['credit', 'split'])
+      .order('saleDate', { ascending: true }).range(from, to)).catch(() => []),
+    fetchAllowanceProfiles(shopId).catch(() => []),
   ]);
   const vendorNames = new Map<string,string>(vendors.map((v:any) => [String(v.id), String(v.name)] as [string,string]));
   return {
@@ -71,6 +86,9 @@ export async function fetchPayablesData(shopId: string): Promise<{
     liabilityPayments: payments,
     liabilityCharges: charges,
     chartOfAccounts: coa,
+    credits,
+    creditSales,
+    allowanceProfiles,
   };
 }
 
