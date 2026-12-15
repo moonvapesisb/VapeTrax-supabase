@@ -40,8 +40,8 @@ test('electricity cycle day/total/average/max with amount; missing setup explici
   assert.equal(r.totalUnitsTillDate, 80);
   assert.equal(r.totalAmountEstimated, 4000);
   assert.equal(r.averageUnitsPerDay, 26.67);
-  assert.deepEqual(r.maximumDay, { date: '2026-12-03', units: 35, amountEstimated: 1750 });
-  assert.deepEqual(r.minimumDay, { date: '2026-12-02', units: 20, amountEstimated: 1000 });
+  assert.deepEqual(r.maximumDay, { date: '2026-12-03', units: 35, usageCost: 1750, amountEstimated: 1750 });
+  assert.deepEqual(r.minimumDay, { date: '2026-12-02', units: 20, usageCost: 1000, amountEstimated: 1000 });
   assert.deepEqual(r.dailySeries.map((d: any) => [d.date, d.units]),
     [['2026-12-02', 20], ['2026-12-03', 35], ['2026-12-04', 25]]);
   const missing = buildElectricity([], [], [], '2026-12-04');
@@ -176,4 +176,71 @@ test('credit waiver excluded from shareholder report expenses/total only', () =>
     { category: 'Employee Allowance', amount: 130 }]);
   assert.deepEqual(items.map((i: any) => i.amount), [50, 130]);
   assert.equal(items.reduce((s: number, i: any) => s + i.amount, 0), 180);
+});
+
+test('electricity usage cost nonzero under minimum bill; fixed/minimum separate', () => {
+  const meter = { id: 'm1', utilityType: 'electricity', isActive: true, name: 'Barakahu Shop',
+    billingCycleStartDate: '2026-12-04', lastBilledReading: 426.5,
+    tariffMode: 'effective', effectiveRate: 60, minimumBill: 5000 };
+  const r = buildElectricity([meter], [
+    { meterId: 'm1', readingDate: '2026-12-13', readingValue: 458.2 },
+    { meterId: 'm1', readingDate: '2026-12-14', readingValue: 461.4 }],
+    [{ meterId: 'm1', periodStart: '2026-11-04', periodEnd: '2026-12-03',
+       unitsBilled: 210, amount: 12600, dueDate: '2026-12-20' }], '2026-12-14');
+  assert.equal(r.dayUnits, 3.2);
+  assert.equal(r.todayUsageCost, 192);          // not Rs 0 under minimum
+  assert.equal(r.dayAmountEstimated, 192);
+  assert.equal(r.totalUnitsTillDate, 34.9);
+  assert.equal(r.totalUsageCostTillDate, 2094);
+  assert.equal(r.averageUsageCostPerDay, 209.4);
+  assert.equal(r.costPerUnit, 60);
+  assert.equal(r.marginalCostPerUnit, 60);
+  assert.equal(r.fixedChargesInclTax, 0);
+  assert.equal(r.minimumAdjustment, 2906);
+  assert.equal(r.totalEstimatedBill, 5000);
+  assert.equal(r.totalAmountEstimated, 5000);
+  assert.equal(r.totalUsageCostTillDate + r.fixedChargesInclTax + r.minimumAdjustment,
+    r.totalEstimatedBill);
+  assert.equal(r.maximumDay.usageCost, 192);
+  assert.equal(r.minimumDay.usageCost, 192);
+  assert.equal(r.dailySeries[0].usageCost, 192);
+  assert.match(r.tariffBasis, /effective rate Rs 60/);
+  assert.equal(r.actualBill.amount, 12600);
+});
+
+test('electricity slab usage cost at cumulative slab position + fuel/tax/fixed', () => {
+  const meter = { id: 'm1', utilityType: 'electricity', isActive: true, name: 'Main',
+    billingCycleStartDate: '2026-12-01', lastBilledReading: 0,
+    tariffMode: 'slab', slabs: [{ upTo: 100, rate: 10 }, { upTo: null, rate: 20 }],
+    fuelAdjustmentPerUnit: 2, taxPercent: 10, fixedCharges: 500,
+    otherCharges: 100, minimumBill: 0 };
+  const r = buildElectricity([meter], [
+    { meterId: 'm1', readingDate: '2026-12-13', readingValue: 90 },
+    { meterId: 'm1', readingDate: '2026-12-14', readingValue: 120 }], [], '2026-12-14');
+  // total 120: energy 1400 + fuel 240 + tax-on-variable 164 = 1804
+  assert.equal(r.energyCost, 1400); assert.equal(r.fuelCost, 240);
+  assert.equal(r.taxOnVariable, 164); assert.equal(r.totalUsageCostTillDate, 1804);
+  // today 90->120 crosses slab: var(120)-var(90) = 1804-1188 = 616
+  assert.equal(r.todayUsageCost, 616);
+  assert.equal(r.fixedCharges, 500); assert.equal(r.otherCharges, 100);
+  assert.equal(r.taxOnFixedCharges, 60); assert.equal(r.fixedChargesInclTax, 660);
+  assert.equal(r.minimumAdjustment, 0);
+  assert.equal(r.totalEstimatedBill, 2464);
+  assert.equal(r.costPerUnit, 15.03);
+  assert.equal(r.marginalCostPerUnit, 24.2); // (20+2)*1.10
+});
+
+test('electricity tariff rate missing/zero explicit, usage cost null', () => {
+  const meter = { id: 'm1', utilityType: 'electricity', isActive: true, name: 'Main',
+    billingCycleStartDate: '2026-12-01', lastBilledReading: 100,
+    tariffMode: 'effective', effectiveRate: 0, minimumBill: 5000 };
+  const r = buildElectricity([meter], [
+    { meterId: 'm1', readingDate: '2026-12-13', readingValue: 130 },
+    { meterId: 'm1', readingDate: '2026-12-14', readingValue: 133.2 }], [], '2026-12-14');
+  assert.equal(r.todayUsageCost, null);
+  assert.equal(r.totalUsageCostTillDate, null);
+  assert.equal(r.totalEstimatedBill, null);
+  assert.equal(r.tariff.configured, false);
+  assert.match(r.message, /Tariff rate missing or zero/);
+  assert.match(r.amountNote, /cannot be calculated/);
 });

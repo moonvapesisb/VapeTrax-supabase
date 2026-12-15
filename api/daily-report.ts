@@ -248,24 +248,86 @@ function tariffConfigured(m: any): boolean {
     m.slabs.some((s: any) => num(s?.rate) > 0);
   return num(m.flatRate) > 0;
 }
-function estimateElectricity(units: number, m: any): number | null {
-  if (!tariffConfigured(m)) return null;
+function energyCost(units: number, m: any): number {
   const u = Math.max(0, units);
-  if (m.tariffMode === 'effective') {
-    return round2(Math.max(u * num(m.effectiveRate), num(m.minimumBill)));
-  }
-  let energy = 0;
+  if (m.tariffMode === 'effective') return round2(u * Math.max(0, num(m.effectiveRate)));
   if (m.tariffMode === 'slab') {
-    let lower = 0;
+    let energy = 0; let lower = 0;
     for (const slab of (m.slabs || [])) {
       const upper = slab.upTo === null || slab.upTo === undefined ? u : Math.min(u, num(slab.upTo));
       energy += Math.max(0, upper - lower) * Math.max(0, num(slab.rate));
       if (slab.upTo !== null && slab.upTo !== undefined) lower = Math.max(lower, num(slab.upTo));
     }
-  } else energy = u * Math.max(0, num(m.flatRate));
-  const subtotal = energy + u * num(m.fuelAdjustmentPerUnit) +
-    num(m.fixedCharges) + num(m.otherCharges);
-  return round2(Math.max(subtotal * (1 + num(m.taxPercent) / 100), num(m.minimumBill)));
+    return round2(energy);
+  }
+  return round2(u * Math.max(0, num(m.flatRate)));
+}
+/** Cost-of-usage breakdown: variable energy + fuel + tax on variable
+ * is the usage cost. Fixed/other charges (incl. their tax) and the
+ * minimum-bill adjustment are separate, so usage + fixed + minimum
+ * adjustment = estimated bill total. Effective mode is all-in:
+ * fixed/other/tax are inside the rate and not added again. */
+export function electricityTariffBreakdown(units: number, m: any) {
+  if (!tariffConfigured(m)) return null;
+  const u = Math.max(0, units);
+  const energy = energyCost(u, m);
+  const effective = m.tariffMode === 'effective';
+  const fuel = effective ? 0 : round2(u * Math.max(0, num(m.fuelAdjustmentPerUnit)));
+  const taxOnVariable = effective ? 0
+    : round2((energy + fuel) * Math.max(0, num(m.taxPercent)) / 100);
+  const usageCost = round2(energy + fuel + taxOnVariable);
+  const fixedCharges = effective ? 0 : round2(Math.max(0, num(m.fixedCharges)));
+  const otherCharges = effective ? 0 : round2(Math.max(0, num(m.otherCharges)));
+  const taxOnFixedCharges = effective ? 0
+    : round2((fixedCharges + otherCharges) * Math.max(0, num(m.taxPercent)) / 100);
+  const fixedChargesInclTax = round2(fixedCharges + otherCharges + taxOnFixedCharges);
+  const minimumBill = round2(Math.max(0, num(m.minimumBill)));
+  const minimumAdjustment = round2(Math.max(0,
+    minimumBill - usageCost - fixedChargesInclTax));
+  return {
+    units: round2(u), energyCost: energy, fuelCost: fuel, taxOnVariable,
+    usageCost, fixedCharges, otherCharges, taxOnFixedCharges,
+    fixedChargesInclTax, minimumBill, minimumAdjustment,
+    totalEstimatedBill: round2(usageCost + fixedChargesInclTax + minimumAdjustment),
+    costPerUnit: u > 0 ? round2(usageCost / u) : null,
+  };
+}
+function variableUsageCost(units: number, m: any): number | null {
+  const b = electricityTariffBreakdown(units, m);
+  return b ? b.usageCost : null;
+}
+/** Variable cost of the next unit at the current cumulative slab position. */
+function marginalCostPerUnit(cumulativeUnits: number, m: any): number | null {
+  if (!tariffConfigured(m)) return null;
+  const at = Math.max(0, cumulativeUnits);
+  const a = variableUsageCost(at, m); const b = variableUsageCost(at + 1, m);
+  return a === null || b === null ? null : round2(b - a);
+}
+function tariffDetails(m: any, totalUnits: number | null) {
+  const configured = tariffConfigured(m);
+  const mode = m.tariffMode || 'flat';
+  const basis = !configured
+    ? 'Tariff rate missing or zero in Utilities — cost of usage cannot be calculated. Enter the effective, flat or slab rate from the bill.'
+    : mode === 'effective'
+      ? `All-in effective rate Rs ${num(m.effectiveRate)}/unit (fixed/other/tax inside rate); minimum bill Rs ${num(m.minimumBill)}.`
+      : mode === 'slab'
+        ? `Slab energy + fuel adjustment Rs ${num(m.fuelAdjustmentPerUnit)}/unit + tax ${num(m.taxPercent)}% on variable usage; fixed/other charges taxed separately; minimum bill Rs ${num(m.minimumBill)}.`
+        : `Flat energy Rs ${num(m.flatRate)}/unit + fuel adjustment Rs ${num(m.fuelAdjustmentPerUnit)}/unit + tax ${num(m.taxPercent)}% on variable usage; fixed/other charges taxed separately; minimum bill Rs ${num(m.minimumBill)}.`;
+  return {
+    configured, mode,
+    effectiveRate: num(m.effectiveRate), flatRate: num(m.flatRate),
+    slabs: Array.isArray(m.slabs) ? m.slabs : [],
+    fuelAdjustmentPerUnit: num(m.fuelAdjustmentPerUnit),
+    taxPercent: num(m.taxPercent), fixedCharges: num(m.fixedCharges),
+    otherCharges: num(m.otherCharges), minimumBill: num(m.minimumBill),
+    basis,
+    marginalCostPerUnit: totalUnits === null ? null
+      : marginalCostPerUnit(totalUnits, m),
+  };
+}
+export function estimateElectricity(units: number, m: any): number | null {
+  const b = electricityTariffBreakdown(units, m);
+  return b ? b.totalEstimatedBill : null;
 }
 
 /** Electricity for current billing cycle (billingCycleStartDate, else
@@ -279,6 +341,13 @@ export function buildElectricity(meters: any[], readings: any[],
     message: 'Electricity setup missing: no active electricity meter. Add meter, last bill/reading and tariff in Utilities.',
     dayUnits: null, dayAmountEstimated: null, totalUnitsTillDate: null,
     totalAmountEstimated: null, averageUnitsPerDay: null,
+    todayUsageCost: null, totalUsageCostTillDate: null,
+    averageUsageCostPerDay: null, costPerUnit: null,
+    marginalCostPerUnit: null, energyCost: null, fuelCost: null,
+    taxOnVariable: null, fixedCharges: null, otherCharges: null,
+    taxOnFixedCharges: null, fixedChargesInclTax: null,
+    minimumBill: null, minimumAdjustment: null, totalEstimatedBill: null,
+    tariff: null, tariffBasis: null, actualBill: null,
     maximumDay: null, minimumDay: null, dailySeries: [], intervals: [],
     amountNote: null, basisNote: null, meters: [], readingEntered: false,
     readingStatus: 'not_entered',
@@ -300,8 +369,18 @@ export function buildElectricity(meters: any[], readings: any[],
       const days = diffDaysKey(points[i - 1].date, points[i].date);
       if (days <= 0) continue;
       const units = round2(points[i].value - points[i - 1].value);
+      const cumulativeBefore = round2(points[i - 1].value - baselineReading);
+      const cumulativeAfter = round2(points[i].value - baselineReading);
+      const costBefore = cumulativeBefore >= 0
+        ? variableUsageCost(cumulativeBefore, m) : null;
+      const costAfter = cumulativeAfter >= 0
+        ? variableUsageCost(cumulativeAfter, m) : null;
       intervals.push({ fromDate: points[i - 1].date, toDate: points[i].date,
-        days, units, unitsPerDay: round2(units / days) });
+        days, units, unitsPerDay: round2(units / days),
+        cumulativeUnitsBefore: cumulativeBefore,
+        cumulativeUnitsAfter: cumulativeAfter,
+        usageCost: costBefore === null || costAfter === null
+          ? null : round2(costAfter - costBefore) });
     }
     const dayInterval = intervals.find((i) => i.toDate === dateStr && i.days === 1);
     const latestInterval = intervals.length ? intervals[intervals.length - 1] : null;
@@ -315,13 +394,14 @@ export function buildElectricity(meters: any[], readings: any[],
     const minimumDay = oneDay.length
       ? oneDay.reduce((best, i) => i.units < best.units ? i : best)
       : null;
-    const totalAmount = totalUnits === null ? null : estimateElectricity(totalUnits, m);
-    const marginalAmount = (units: number) => totalUnits !== null && totalAmount !== null
-      ? round2(totalAmount - (estimateElectricity(
-          Math.max(0, totalUnits - units), m) ?? totalAmount)) : null;
+    const breakdown = totalUnits === null ? null
+      : electricityTariffBreakdown(totalUnits, m);
+    const totalAmount = breakdown ? breakdown.totalEstimatedBill : null;
     const dailySeries = oneDay.map((i) => ({ date: i.toDate, units: i.units,
-      amountEstimated: marginalAmount(i.units) }));
-    const dayAmount = dayInterval ? marginalAmount(dayInterval.units) : null;
+      usageCost: i.usageCost, amountEstimated: i.usageCost }));
+    const dayUsageCost = dayInterval ? dayInterval.usageCost : null;
+    const dayAmount = dayUsageCost;
+    const tariff = tariffDetails(m, totalUnits);
     const actual = (actualBills || []).filter((b) => b.meterId === m.id &&
       String(b.periodEnd).slice(0, 10) <= dateStr)
       .sort((a, b) => String(b.periodEnd).localeCompare(String(a.periodEnd)))[0];
@@ -329,27 +409,47 @@ export function buildElectricity(meters: any[], readings: any[],
     if (!latest) issues.push('No meter reading recorded in current cycle.');
     else if (latest.date < dateStr) issues.push(`Latest reading is ${latest.date}; report-day reading missing.`);
     if (latest && !dayInterval) issues.push('Day units unavailable: no consecutive-day reading ending on report date.');
-    if (!tariffConfigured(m)) issues.push('Tariff not configured; amount not estimated.');
+    if (!tariffConfigured(m)) issues.push('Tariff rate missing or zero in Utilities; cost of usage cannot be calculated.');
     return {
       meterId: m.id, name: m.name, providerName: m.providerName || null,
       cycleStart, cycleEnd: m.nextBillDate ? String(m.nextBillDate).slice(0, 10) : null,
       periodLabel: `Current billing cycle from ${cycleStart} to ${latest?.date || dateStr}`,
       baselineReading, latestReading: latest,
       dayUnits: dayInterval ? dayInterval.units : null,
-      dayAmountEstimated: dayAmount,
+      dayAmountEstimated: dayAmount, todayUsageCost: dayUsageCost,
       totalUnitsTillDate: totalUnits, totalAmountEstimated: totalAmount,
-      amountBasis: totalAmount === null ? null : 'estimated from configured tariff',
+      totalUsageCostTillDate: breakdown ? breakdown.usageCost : null,
+      averageUsageCostPerDay: breakdown && elapsedDays > 0
+        ? round2(breakdown.usageCost / elapsedDays) : null,
+      costPerUnit: breakdown ? breakdown.costPerUnit : null,
+      marginalCostPerUnit: tariff.marginalCostPerUnit,
+      energyCost: breakdown ? breakdown.energyCost : null,
+      fuelCost: breakdown ? breakdown.fuelCost : null,
+      taxOnVariable: breakdown ? breakdown.taxOnVariable : null,
+      fixedCharges: breakdown ? breakdown.fixedCharges : null,
+      otherCharges: breakdown ? breakdown.otherCharges : null,
+      taxOnFixedCharges: breakdown ? breakdown.taxOnFixedCharges : null,
+      fixedChargesInclTax: breakdown ? breakdown.fixedChargesInclTax : null,
+      minimumBill: breakdown ? breakdown.minimumBill : null,
+      minimumAdjustment: breakdown ? breakdown.minimumAdjustment : null,
+      totalEstimatedBill: totalAmount, tariff, tariffBasis: tariff.basis,
+      amountBasis: totalAmount === null ? null
+        : 'cost of usage = variable energy/fuel/tax; estimated bill adds fixed/other and minimum adjustment',
       averageUnitsPerDay: totalUnits !== null && elapsedDays > 0
         ? round2(totalUnits / elapsedDays) : null,
       elapsedDays,
       maximumDay: maximumDay ? { date: maximumDay.toDate, units: maximumDay.units,
-        amountEstimated: marginalAmount(maximumDay.units) } : null,
+        usageCost: maximumDay.usageCost,
+        amountEstimated: maximumDay.usageCost } : null,
       minimumDay: minimumDay ? { date: minimumDay.toDate, units: minimumDay.units,
-        amountEstimated: marginalAmount(minimumDay.units) } : null,
+        usageCost: minimumDay.usageCost,
+        amountEstimated: minimumDay.usageCost } : null,
       dailySeries, intervals,
-      amountNote: dayAmount === 0 && totalAmount !== null && totalAmount > 0
-        ? 'Day amount Rs 0 is marginal: cycle total is driven by fixed/minimum charges in tariff, not that day units alone.'
-        : null,
+      amountNote: !tariffConfigured(m)
+        ? tariff.basis
+        : breakdown && breakdown.minimumAdjustment > 0
+          ? `Cost of usage is variable energy/fuel/tax only; estimated bill total adds fixed/other Rs ${breakdown.fixedChargesInclTax} and minimum-bill adjustment Rs ${breakdown.minimumAdjustment} (minimum bill Rs ${breakdown.minimumBill}), so usage cost is shown even when the minimum applies.`
+          : 'Cost of usage is variable energy/fuel/tax only; fixed/other charges are shown separately in the estimated bill total.',
       basisNote: oneDay.length
         ? `Maximum/minimum based on ${oneDay.length} consecutive-day reading(s)` +
           (oneDay.length === 1 ? ' only — maximum and minimum are the same day until more daily readings are added.' : '.') +
@@ -370,14 +470,22 @@ export function buildElectricity(meters: any[], readings: any[],
     .sort((a, b) => (b.maximumDay!.units - a.maximumDay!.units))[0];
   const minRow = meterRows.filter((r) => r.minimumDay)
     .sort((a, b) => (a.minimumDay!.units - b.minimumDay!.units))[0];
-  const seriesByDate = new Map<string, { date: string; units: number; amountEstimated: number | null }>();
+  const seriesByDate = new Map<string, { date: string; units: number;
+    usageCost: number | null; amountEstimated: number | null }>();
   for (const r of meterRows) for (const d of r.dailySeries) {
-    const cur = seriesByDate.get(d.date) || { date: d.date, units: 0, amountEstimated: 0 };
+    const cur = seriesByDate.get(d.date) ||
+      { date: d.date, units: 0, usageCost: 0, amountEstimated: 0 };
     cur.units = round2(cur.units + d.units);
-    cur.amountEstimated = cur.amountEstimated === null || d.amountEstimated === null
-      ? null : round2(cur.amountEstimated + d.amountEstimated);
+    cur.usageCost = cur.usageCost === null || d.usageCost === null
+      ? null : round2(cur.usageCost + d.usageCost);
+    cur.amountEstimated = cur.usageCost;
     seriesByDate.set(d.date, cur);
   }
+  const totalUsage = sumOrNull('totalUsageCostTillDate');
+  const totalUnitsAll = sumOrNull('totalUnitsTillDate');
+  const actualRows = meterRows.filter((r: any) => r.latestActualBill)
+    .sort((a: any, b: any) =>
+      String(b.latestActualBill.periodEnd).localeCompare(String(a.latestActualBill.periodEnd)));
   return {
     status: meterRows.every((r) => !r.issues.length) ? 'ok' : 'partial',
     date: dateStr,
@@ -385,8 +493,31 @@ export function buildElectricity(meters: any[], readings: any[],
     message: meterRows.flatMap((r) => r.issues).join(' ') || null,
     dayUnits: sumOrNull('dayUnits'),
     dayAmountEstimated: sumOrNull('dayAmountEstimated'),
-    totalUnitsTillDate: sumOrNull('totalUnitsTillDate'),
+    todayUsageCost: sumOrNull('todayUsageCost'),
+    totalUnitsTillDate: totalUnitsAll,
     totalAmountEstimated: sumOrNull('totalAmountEstimated'),
+    totalUsageCostTillDate: totalUsage,
+    averageUsageCostPerDay: sumOrNull('averageUsageCostPerDay'),
+    costPerUnit: totalUsage !== null && totalUnitsAll !== null && totalUnitsAll > 0
+      ? round2(totalUsage / totalUnitsAll) : null,
+    marginalCostPerUnit: meterRows.length === 1
+      ? meterRows[0].marginalCostPerUnit : null,
+    energyCost: sumOrNull('energyCost'), fuelCost: sumOrNull('fuelCost'),
+    taxOnVariable: sumOrNull('taxOnVariable'),
+    fixedCharges: sumOrNull('fixedCharges'),
+    otherCharges: sumOrNull('otherCharges'),
+    taxOnFixedCharges: sumOrNull('taxOnFixedCharges'),
+    fixedChargesInclTax: sumOrNull('fixedChargesInclTax'),
+    minimumBill: sumOrNull('minimumBill'),
+    minimumAdjustment: sumOrNull('minimumAdjustment'),
+    totalEstimatedBill: sumOrNull('totalEstimatedBill'),
+    tariff: meterRows.length === 1 ? meterRows[0].tariff
+      : { configured: meterRows.every((r: any) => r.tariff.configured),
+          mode: 'multiple', basis: meterRows.map((r: any) => `${r.name}: ${r.tariff.basis}`).join(' '),
+          meters: meterRows.map((r: any) => ({ meterName: r.name, ...r.tariff })) },
+    tariffBasis: meterRows.map((r: any) => r.tariffBasis).join(' '),
+    actualBill: actualRows.length
+      ? { meterName: actualRows[0].name, ...actualRows[0].latestActualBill } : null,
     averageUnitsPerDay: sumOrNull('averageUnitsPerDay'),
     maximumDay: maxRow?.maximumDay || null,
     minimumDay: minRow?.minimumDay || null,
