@@ -12,6 +12,7 @@ import {
   allowanceDashboardSummary,
 } from '../../lib/allowanceForm';
 import AllowanceSummaryCards from './AllowanceSummaryCards';
+import { EmployeeAdvancesByCodeView } from './EmployeeAdvances';
 import {
   verifyEmployeeCode, recordUsageByCode, fetchCombinedAllowance, fetchAllowanceProfiles,
   fetchProductCategories, fetchAllowanceProducts, type AllowanceProduct,
@@ -275,6 +276,9 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
                 </span>
               </div>
               <AllowanceSummaryCards summary={allowanceDashboardSummary(identified.combined, identified.profile)} />
+              {shopId && code.trim() && (
+                <EmployeeAdvancesByCodeView shopId={shopId} code={code.trim()} />
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <button onClick={() => setEmployeeView('use')}
                   className={cn('py-2.5 rounded-xl text-sm font-bold border',

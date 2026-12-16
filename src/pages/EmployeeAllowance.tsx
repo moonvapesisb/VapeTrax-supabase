@@ -18,10 +18,11 @@ import EmployeeAllowanceSetup from '../components/credits/EmployeeAllowanceSetup
 import { previewAllowanceEntry, allowanceDashboardSummary } from '../lib/allowanceForm';
 import EmployeeCodeEntry from '../components/credits/EmployeeCodeEntry';
 import AllowanceSummaryCards from '../components/credits/AllowanceSummaryCards';
+import { EmployeeAdvancesAdmin } from '../components/credits/EmployeeAdvances';
 
 const inputCls = 'bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 w-full';
 const labelCls = 'text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-1';
-type Tab = 'setup' | 'use' | 'usage';
+type Tab = 'setup' | 'use' | 'usage' | 'advances';
 
 interface UsageForm {
   id?: string; allowanceId: string; usageDate: string;
@@ -218,6 +219,7 @@ const EmployeeAllowance: React.FC = () => {
         { id: 'setup', label: 'Employees & Setup' },
         { id: 'use', label: 'Use Allowance' },
         { id: 'usage', label: 'Usage / Overview' },
+        { id: 'advances', label: 'Advances' },
       ]
     : [{ id: 'use', label: 'Use Allowance' }];
 
@@ -269,6 +271,10 @@ const EmployeeAllowance: React.FC = () => {
             Employee enters their own code at either shop. Same key + same code in both shops combines the month.
           </p>
         </div>
+      )}
+
+      {tab === 'advances' && isAdmin && shopId && (
+        <EmployeeAdvancesAdmin shopId={shopId} />
       )}
 
       {tab === 'usage' && isAdmin && (

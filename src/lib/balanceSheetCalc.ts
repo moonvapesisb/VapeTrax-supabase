@@ -475,7 +475,8 @@ export function computeBalanceSheet(
       ? (cls === 'currentLiability' ? '2020' : '1110')
       : cls === 'cash' ? '1000'
         : cls === 'online' ? (a.type === 'primaryOnline' ? '1010' : '1020')
-          : cls === 'otherCurrentAsset' ? '1400' : '2300';
+          : cls === 'otherCurrentAsset'
+            ? (/employee advance/i.test(a.name || '') ? '1150' : '1400') : '2300';
     const askariNote = a.bankGroupKey
       ? (a.bankGroupTotalShopId === input.shopId
         ? 'Own Askari share only as asset; Askari total incl. other shop share is shown in Manage Cash/Dashboard derivation, not added again here.'
@@ -846,7 +847,7 @@ export function computeBalanceSheet(
     if (categoryMapping?.cashFlowCategory) category = categoryMapping.cashFlowCategory;
     else if (/fixed asset|furniture|equipment|security deposit|renovation/.test(text)) category = 'investing';
     else if (/receivable received/.test(text)) category = 'operating';
-    else if (/fundaddition|liabilitypayment|loan|owner capital|partner|inter-shop|hostelcity payable|barakahu receivable/.test(text)) category = 'financing';
+    else if (/fundaddition|liabilitypayment|crossshopsettlement|loan|owner capital|partner|inter-shop|hostelcity payable|barakahu receivable/.test(text)) category = 'financing';
     else if (/transfer/.test(text) && !tx.counterpartyAccountId) category = 'nonCash';
     else if (/transferin|transferout/.test(text)) {
       const counter = accounts.find(a => a.id === tx.counterpartyAccountId);

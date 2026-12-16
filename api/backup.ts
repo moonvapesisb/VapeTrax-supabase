@@ -20,6 +20,8 @@ const TABLES = [
   'balance_sheet_opening_entries', 'chart_of_accounts', 'coa_mappings',
   'liability_payments', 'liability_charges',
   'fund_additions', 'fund_addition_reclassifications',
+  'employee_advances', 'employee_advance_recoveries',
+  'employee_salary_profiles', 'employee_salary_rates',
 ];
 
 function tokenOk(given: string, expected: string): boolean {
@@ -71,6 +73,18 @@ export default async function handler(req: any, res: any) {
       if (!data || data.length < pageSize) break;
     }
     if (!tables[table]) { tables[table] = rows; counts[table] = rows.length; }
+  }
+
+  // Cross-shop settlements carry paying/other shop ids, not shopId.
+  {
+    const { data, error } = await supabase
+      .from('cross_shop_settlements').select('*')
+      .or(`payingShopId.eq.${shopId},otherShopId.eq.${shopId}`);
+    if (error) tables.cross_shop_settlements = { error: 'query failed' };
+    else {
+      tables.cross_shop_settlements = data || [];
+      counts.cross_shop_settlements = (data || []).length;
+    }
   }
 
   const date = new Date().toISOString().slice(0, 10);

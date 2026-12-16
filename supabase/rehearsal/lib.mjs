@@ -107,6 +107,15 @@ export const RERUN_UNSAFE = new Map([
   // Muse SQL 21 replaces reverse/delete opening-entry with COA-sync
   // versions. Re-running SQL 19 alone would remove that sync.
   ['20261214130000_muse_balance_sheet.sql', 'it would undo Muse SQL 21 COA opening-balance sync, Muse SQL 22 inter-shop adjustment correction and Muse SQL 23 accrual snapshot fields / liability charge payment date'],
+  // Muse SQL 24/25 add crossShopSettlement / employeeAdvance(+Recovery)
+  // finance reference types. Older files that recreate the
+  // finance_transactions reference-type CHECK alone would drop them.
+  ['20261212020000_bills_vendors_rpc.sql', 'it would drop Muse SQL 24/25 finance reference types'],
+  ['20261212040000_bills_delete_and_recurring_fix.sql', 'it would drop Muse SQL 24/25 finance reference types'],
+  ['20261212050000_bills_expenses_edit.sql', 'it would drop Muse SQL 24/25 finance reference types'],
+  ['20261212070000_employee_allowances.sql', 'it would drop Muse SQL 24/25 finance reference types'],
+  ['20261212150000_muse_add_funds.sql', 'it would drop Muse SQL 24/25 finance reference types'],
+  ['20261216223000_muse_cross_shop_settlement.sql', 'it would drop Muse SQL 25 employeeAdvance finance reference types'],
 ]);
 
 /** Every migration in supabase/migrations, in filename (= apply) order. */

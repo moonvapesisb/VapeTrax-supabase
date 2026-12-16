@@ -42,3 +42,19 @@ Never run `20261214130000_muse_balance_sheet.sql` again after Muse SQL 21 is app
 - `20261214160000_muse_intershop_adjustment_correction.sql` — Muse SQL 22, not run yet. Barakahu inter-shop adjustment only target Rs 123,035 minus live Hostelcity Payable; existing double-count reversed non-cash, classified COA 2020 Inter-shop Payable. Run after Muse SQL 19/21. Never run Muse SQL 19 alone once SQL 22 is applied.
 
 - `20261214210000_muse_expense_accrual_period.sql` — Muse SQL 23, not run yet (first live attempt rolled back on Employee Allowance expense guard, nothing applied; backfill now sets allowance/reconciliation/credit-waiver reversal flags transaction-locally for the one metadata-only UPDATE and clears them, guards unchanged). Expense accrual/service period for salary/recurring bills: previous/same/next period offset, accrual bill generated at recognition before due date, service period + payment date separate from expense recognition, backfill dates only with no cash/account change. Run after Muse SQL 19–22 and before deploying matching app. Never run Muse SQL 4 alone once SQL 23 is applied (would restore due-date-only recurring generation); never run Muse SQL 19 alone once SQL 23 is applied (would restore Balance Sheet snapshot without accrual bill fields and liability charge date by expense date).
+
+- `20261216223000_muse_cross_shop_settlement.sql` — Muse SQL 24, not run yet. Cross-shop owner settlement adjustment (Barakahu Primary Online paid Talha Rs 300 instead of Hostelcity: Barakahu online + Hostelcity Payable fall, Hostelcity Barakahu Receivable + Talha term loan fall, no Hostelcity cash, no expense). Run after Muse SQL 19–23, before/with matching app deploy. Never run Muse SQL 19 alone once SQL 24 is applied (would drop crossShopSettlement reference type from finance_transactions constraint).
+
+- `20261216224500_muse_employee_advances.sql` — Muse SQL 25, not run yet. Employee Advances + recoveries (salary deduction against gross salary bill, cash/online repayment, allowance-overuse deduction separate; receivable Other Current Asset COA 1150; employee code own view). Run after Muse SQL 24, before/with matching app deploy. Never run Muse SQL 19/24 alone once SQL 25 is applied (would drop employeeAdvance reference types from finance_transactions constraint).
+
+Never run `20261212020000_bills_vendors_rpc.sql` again — it would drop later Muse SQL 24/25 finance reference types.
+
+Never run `20261212040000_bills_delete_and_recurring_fix.sql` again — it would drop later Muse SQL 24/25 finance reference types.
+
+Never run `20261212050000_bills_expenses_edit.sql` again — it would drop later Muse SQL 24/25 finance reference types.
+
+Never run `20261212070000_employee_allowances.sql` again — it would drop later Muse SQL 24/25 finance reference types.
+
+Never run `20261212150000_muse_add_funds.sql` again — it would drop later Muse SQL 24/25 finance reference types.
+
+Never run `20261216223000_muse_cross_shop_settlement.sql` again — it would drop later Muse SQL 24/25 finance reference types.

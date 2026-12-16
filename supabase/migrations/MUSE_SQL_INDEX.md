@@ -40,6 +40,10 @@ Naming rule:
 
 | 23 | `20261214210000_muse_expense_accrual_period.sql` | Expense accrual/service period: recurring previous/same/next month or week, generated accrual bill at recognition (Dec salary due 10 Jan accrues 31 Dec), bill/expense service period + payment date separate from recognition, P&L/dashboard/BS payable/vendor ledger by accrual, forecast cash by due date; backfill uses transaction-local guard flags for protected allowance/waiver/reconciliation expenses | Not run yet (first attempt rolled back on allowance guard, nothing applied) |
 
+| 24 | `20261216223000_muse_cross_shop_settlement.sql` | Cross-shop owner settlement: paying shop source Cash/Online + inter-shop payable fall, other shop inter-shop receivable + beneficiary term-loan/person liability fall, no cash there, no sale/expense/profit; component liability payments guard-locked, edit/reverse/delete/idempotent | Not run yet |
+
+| 25 | `20261216224500_muse_employee_advances.sql` | Employee Advances: source Cash/Online falls, Employee Advance Receivable (Other Current Asset, COA 1150) rises, no salary/P&L expense; recover by gross salary-bill deduction (net cash remainder), cash/online repayment, or separate allowance-overuse deduction; installment plan, per-employee outstanding, employee code own view + printable salary/advance statement (gross, advances, deductions, net pending, carried forward), per-employee salary cycle/joining/leaving/rate effective dates (default accrual cycle-start month, due after cycle end configurable, optional daily split, pro-rata, idempotent salary bill generation), admin edit/reverse/delete, over-recovery blocked | Not run yet |
+
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
 Other SQL folders (`diagnostics`, `tests`, `ops`, `rehearsal`, `clone`) contain checks, tests, snapshots and clone/setup scripts. They are not production migrations and must not be run blindly in live Supabase.

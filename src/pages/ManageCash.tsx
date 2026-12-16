@@ -79,6 +79,7 @@ import {
   type LiabilityPayment, type PayableItem,
 } from '../lib/payables';
 import { PayablesPanel } from '../components/payables/PayablesPanel';
+import { CrossShopSettlementSection } from '../components/payables/CrossShopSettlement';
 import { newFinanceId } from '../lib/financeAccounts';
 
 const TX_PAGE_SIZE = 25;
@@ -860,6 +861,9 @@ const ManageCash: React.FC = () => {
                       <td className="px-5 py-3 font-black">{formatCurrency(pay.amount)}</td>
                       <td className="px-5 py-3">{pay.status}</td>
                       <td className="px-5 py-3 whitespace-nowrap">
+                        {String(pay.id).startsWith('xsettle-') ? (
+                          <span className="text-xs text-slate-400">Manage in Cross-shop Settlement below</span>
+                        ) : (<>
                         {pay.status === 'posted' && <>
                           <button className="px-2 py-1 rounded-lg text-xs font-bold bg-violet-50 text-violet-700 mr-1"
                             onClick={() => setModal({ kind: 'payLiability', editing: pay })}>Edit</button>
@@ -876,6 +880,7 @@ const ManageCash: React.FC = () => {
                             try { await deleteLiabilityPayment(pay.id, shopId, 'deleted from Manage Cash'); await syncFinanceFromCloud(shopId); setPayablesReload(v=>v+1); toast.success('Liability payment deleted'); }
                             catch(e) { toast.error(friendlyError(e,'Could not delete payment.')); }
                           }}>Delete</button>
+                        </>)}
                       </td>
                     </tr>
                   ))}
@@ -887,6 +892,11 @@ const ManageCash: React.FC = () => {
             </div></div>
           </section>
         </>
+      )}
+
+      {isAdmin && (
+        <CrossShopSettlementSection shopId={shopId}
+          onChanged={() => { setPayablesReload(v => v + 1); void syncFinanceFromCloud(shopId); }} />
       )}
 
       {isAdmin && (

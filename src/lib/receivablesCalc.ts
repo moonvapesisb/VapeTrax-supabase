@@ -174,7 +174,8 @@ export function computeReceivables(input: ReceivablesInput): {
     if (cls !== 'otherCurrentAsset') continue;
     const balance = round2(num(a.balance));
     if (balance === 0) continue;
-    const interShop = !!a.counterpartyShopId || /receivable/i.test(a.name || '');
+    const interShop = !!a.counterpartyShopId;
+    const employeeAdvance = /employee advance/i.test(a.name || '');
     const drafts: Array<Omit<ReceivableLedgerEntry, 'runningTotal'>> = txs
       .filter(t => String(t.accountId) === String(a.id))
       .map(t => ({
@@ -204,7 +205,9 @@ export function computeReceivables(input: ReceivablesInput): {
       key: `${interShop ? 'interShop' : 'otherCurrentAsset'}:${a.id}`,
       kind: interShop ? 'interShop' : 'otherCurrentAsset',
       targetId: String(a.id), label: a.name,
-      category: interShop ? 'Inter-shop receivable' : 'Other current asset',
+      category: interShop ? 'Inter-shop receivable'
+        : employeeAdvance ? 'Employee advance receivable (Other Current Asset)'
+        : 'Other current asset',
       amount: balance,
       originalAmount: round2(balance + received),
       receivedAmount: received,
