@@ -27,6 +27,7 @@ import {
   referencedAccountIds,
   revertOptimisticLocalOp,
   sendableNow,
+  shouldShowCombinedShopTotals,
   summarizeVisibleFinanceView,
   transferFundsInStore,
   type FinanceLocalStore,
@@ -768,6 +769,12 @@ test('owner/admin-only access scope: stored value, system force, Askari fallback
   assert.equal(
     redactAdminOnlyAccountText('Transfer to Askari Bank Hostelcity', true),
     'Transfer to Askari Bank Hostelcity');
+});
+
+test('combined shop totals hidden for non-host (Barakahu), shown for host (Hostelcity)', () => {
+  assert.equal(shouldShowCombinedShopTotals({ id: 'bk-askari' }, false), false);
+  assert.equal(shouldShowCombinedShopTotals({ id: 'hc-askari' }, true), true);
+  assert.equal(shouldShowCombinedShopTotals(undefined, false), true);
 });
 
 test('bank-group non-host view excludes host share everywhere and shows visible totals', () => {

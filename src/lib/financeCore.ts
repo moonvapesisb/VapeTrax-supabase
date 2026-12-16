@@ -389,6 +389,19 @@ export function reconcileFinanceAccounts(
  * (own total + other-shop total). A non-host shop never counts/sees the
  * host share or combined total. Cashiers see Shop Cash only.
  */
+/**
+ * Combined/other-shop cash totals are shown only to the bank-group
+ * total host (Hostelcity, for Askari reconciliation) or to shops with
+ * no bank-group account. The non-host shop (Barakahu) sees own-shop
+ * totals only — no other-shop or both-shops card.
+ */
+export function shouldShowCombinedShopTotals(
+  ownGroupAccount: unknown,
+  isBankGroupHost: boolean,
+): boolean {
+  return !ownGroupAccount || isBankGroupHost;
+}
+
 export function computeCombinedTotal(
   accounts: ReadonlyArray<FinanceAccountRow>,
   linkedSummaries: ReadonlyArray<LinkedShopFinanceSummary>,

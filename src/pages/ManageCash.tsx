@@ -46,6 +46,7 @@ import {
   isCashOnlineAccount,
   isOverdrawn,
   redactAdminOnlyAccountText,
+  shouldShowCombinedShopTotals,
   PAYOUT_CATEGORIES,
   recordOpeningBalance,
   recordPayout,
@@ -191,6 +192,9 @@ const ManageCash: React.FC = () => {
   const ownGroupAccount = ownAccounts.find((a) => isBankGroupAccount(a));
   const isBankGroupHost = bankGroup?.isTotalHost ??
     (ownGroupAccount && shopId ? isBankGroupTotalHost(ownGroupAccount, shopId) : false);
+  // Barakahu (bank-group non-host): own-shop totals only, no
+  // other-shop / both-shops cards. Hostelcity (host) keeps combined.
+  const showCombinedShopTotals = shouldShowCombinedShopTotals(ownGroupAccount, isBankGroupHost);
   const bankGroupSummary = linkedSummaries.find((b) =>
     (b.accounts ?? []).some((a) => isBankGroupAccount(a)));
   const bankGroupDerivationText = bankGroup && bankGroup.isTotalHost
@@ -609,7 +613,7 @@ const ManageCash: React.FC = () => {
       )}
 
       {/* Summary Totals: Cash + Online only. Assets/liabilities excluded. */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <div className={showCombinedShopTotals ? "grid grid-cols-1 md:grid-cols-3 gap-5" : "grid grid-cols-1 md:max-w-md gap-5"}>
         <div className="glass-card p-5 border-l-4 border-l-emerald-500">
           <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">This Shop Cash + Online Total</p>
           <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.ownShopCashOnlineTotal)}</p>
@@ -621,6 +625,7 @@ const ManageCash: React.FC = () => {
             <p className="text-[11px] text-slate-500 mt-1">Incl. this shop Askari share {formatCurrency(ownGroupAccount.balance)} only.</p>
           )}
         </div>
+        {showCombinedShopTotals && (<>
         <div className="glass-card p-5 border-l-4 border-l-cyan-500">
           <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Other Shop Cash + Online Total</p>
           <p className="text-3xl font-black text-slate-900 mt-1">{formatCurrency(totals.otherShopCashOnlineTotal)}</p>
@@ -647,6 +652,7 @@ const ManageCash: React.FC = () => {
                 : 'Combined Total (Cash + Online only)'}
           </p>
         </div>
+        </>)}
       </div>
 
       {/* Cash + Online accounts */}
@@ -732,7 +738,9 @@ const ManageCash: React.FC = () => {
         </div>
       )}
 
-      {/* Other shop: every account balance, totals by classification */}
+      {/* Other shop: every account balance, totals by classification.
+          Hidden for Barakahu (non-host): own shop only. */}
+      {showCombinedShopTotals && (
       <section className="space-y-3">
         <div className="flex items-center justify-between px-1">
           <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
@@ -830,6 +838,7 @@ const ManageCash: React.FC = () => {
           <p className="text-3xl font-black text-slate-900">{formatCurrency(totals.bothShopsCashOnlineTotal)}</p>
         </div>
       </section>
+      )}
 
 
       {isAdmin && (
