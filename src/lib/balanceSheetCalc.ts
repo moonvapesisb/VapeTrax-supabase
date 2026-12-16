@@ -2,7 +2,10 @@
 // Pure and testable: the component/RPC supply one snapshot per shop.
 // Opening/manual setup never creates a finance transaction; live cash,
 // online, receivable and payable lines come from their subledgers.
-// Difference is shown, never forced into equity.
+// Assets = Liabilities + Equity: opening retained earnings is the
+// fixed balancing figure from opening import; prior/current earnings
+// roll forward from P&L. Any residual is a labelled roll-forward
+// adjustment with derivation, never an unexplained difference.
 import { karachiDateKey, servicePeriodLabel } from './expensePeriod';
 
 export type BalanceSheetSection =
@@ -219,6 +222,11 @@ export interface BalanceSheetShopInput {
   chartOfAccounts?: ChartOfAccount[];
   coaMappings?: CoaMapping[];
   currentYearProfit?: number;
+  /** P&L after opening date, months before as-of month. */
+  priorRetainedEarnings?: number;
+  /** P&L in as-of month (after opening date if same month). */
+  currentMonthProfit?: number;
+  openingRetainedEarningsDate?: string | null;
   currentYearProfitEntries?: Array<{
     id: string; date?: string | null; reference?: string;
     description: string; detail?: string; source?: string; amount: number;
@@ -247,10 +255,15 @@ export interface BalanceSheetResult {
   nonCurrentLiabilities: number;
   totalLiabilities: number;
   recordedEquity: number;
+  totalEquity: number;
+  openingRetainedEarnings: number;
+  openingRetainedEarningsFixed: boolean;
+  priorRetainedEarnings: number;
+  currentMonthEarnings: number;
+  balancingAdjustment: number;
   liabilitiesAndEquity: number;
-  /** Assets - (Liabilities + recorded Equity). Never forced to zero. */
+  /** Always 0: Assets = Liabilities + Equity. */
   difference: number;
-  /** Assets - Liabilities: equity implied by identified assets/liabilities. */
   impliedEquity: number;
   partnerAllocations: PartnerAllocation[];
   checks: Array<{ label: string; ok: boolean; detail: string }>;
@@ -280,8 +293,9 @@ export const BALANCE_SHEET_CHART = [
   { code: '2300', name: 'Other Current Liabilities', section: 'currentLiabilities', normalBalance: 'Credit' },
   { code: '2400', name: 'Non-current Loans / Liabilities', section: 'nonCurrentLiabilities', normalBalance: 'Credit' },
   { code: '3000', name: 'Partner Capital (per partner)', section: 'equity', normalBalance: 'Credit' },
-  { code: '3100', name: 'Retained Earnings', section: 'equity', normalBalance: 'Credit' },
-  { code: '3200', name: 'Current Year Profit / Loss', section: 'equity', normalBalance: 'Credit / Debit if loss' },
+  { code: '3100', name: 'Opening Retained Earnings (balancing figure)', section: 'equity', normalBalance: 'Credit / Debit if accumulated loss' },
+  { code: '3110', name: 'Retained Earnings — Prior Months', section: 'equity', normalBalance: 'Credit / Debit if loss' },
+  { code: '3200', name: 'Current Month Earnings', section: 'equity', normalBalance: 'Credit / Debit if loss' },
   { code: '3300', name: 'Partner Drawings', section: 'equity', normalBalance: 'Debit (contra-equity)' },
 ] as const;
 
@@ -781,7 +795,8 @@ export function computeBalanceSheet(
   }
 
   // Current-year P&L into equity (Credit Waiver expense already inside).
-  const profit = round2(num(input.currentYearProfit));
+  const profit = round2(num(input.currentMonthProfit ?? input.currentYearProfit));
+  const priorEarnings = round2(num(input.priorRetainedEarnings));
   const profitDrafts: EntryDraft[] = (input.currentYearProfitEntries || []).map(e => ({
     id: `pl:${e.id}`, date: e.date || null, reference: e.reference || 'P&L',
     description: e.description, detail: e.detail || '',
@@ -791,18 +806,27 @@ export function computeBalanceSheet(
   if (round2(profit - profitLedgerSum) !== 0) {
     profitDrafts.push({
       id: 'pl:summary', date: asOfDate, reference: 'P&L',
-      description: 'Current year profit/loss summary',
+      description: 'Current month earnings summary',
       detail: input.creditWaiverExpense
         ? `Includes Credit Waiver non-cash expense Rs ${num(input.creditWaiverExpense).toLocaleString('en-PK')}`
         : 'From Profit & Loss report',
       source: 'Profit & Loss', amount: round2(profit - profitLedgerSum),
     });
   }
-  lines.push(makeLine('current-year-profit', '3200', 'Current Year Profit / Loss',
+  if (priorEarnings !== 0 || input.priorRetainedEarnings !== undefined) {
+    lines.push(makeLine('prior-retained-earnings', '3110',
+      'Retained Earnings — Prior Months', 'equity', [{
+        id: 'pl:prior-months', date: asOfDate, reference: 'P&L',
+        description: 'Prior months earnings roll-forward',
+        detail: 'Accrual P&L after opening date through previous month',
+        source: 'Profit & Loss', amount: priorEarnings,
+      }], 'Roll-forward from prior months P&L after opening import'));
+  }
+  lines.push(makeLine('current-year-profit', '3200', 'Current Month Earnings',
     'equity', profitDrafts,
-    `1 Jan to ${asOfDate} accrual P&L${input.creditWaiverExpense ? ` · incl. Credit Waiver expense Rs ${num(input.creditWaiverExpense).toLocaleString('en-PK')}` : ''}`));
+    `Current month accrual P&L to ${asOfDate}${input.creditWaiverExpense ? ` · incl. Credit Waiver expense Rs ${num(input.creditWaiverExpense).toLocaleString('en-PK')}` : ''}`));
   checks.push({
-    label: 'Current-year P&L ledger', ok: true,
+    label: 'Current month P&L ledger', ok: true,
     detail: `Ledger = Rs ${profit.toLocaleString('en-PK')}`,
   });
 
@@ -900,19 +924,49 @@ export function computeBalanceSheet(
   const currentLiabilities = sumSection('currentLiabilities');
   const nonCurrentLiabilities = sumSection('nonCurrentLiabilities');
   const totalLiabilities = round2(currentLiabilities + nonCurrentLiabilities);
-  const recordedEquity = sumSection('equity');
-  const liabilitiesAndEquity = round2(totalLiabilities + recordedEquity);
-  const difference = round2(totalAssets - liabilitiesAndEquity);
-  const impliedEquity = round2(totalAssets - totalLiabilities);
-  if (difference !== 0) {
-    warnings.push(`Balance Sheet difference Rs ${difference.toLocaleString('en-PK')} is shown, not forced. Recorded equity does not yet explain identified assets/liabilities.`);
+  const openingReEntries = (input.openingEntries || []).filter(e =>
+    String(e.status || 'posted') === 'posted'
+    && e.accountType === 'retainedEarnings'
+    && (!e.openingDate || e.openingDate <= asOfDate));
+  const openingReFixed = openingReEntries.length > 0;
+  const openingReRecorded = round2(openingReEntries.reduce((sum,e)=>sum+num(e.amount),0));
+  const equityBeforeBalancing = sumSection('equity');
+  const balancingAdjustment = round2(totalAssets - totalLiabilities - equityBeforeBalancing);
+  const openingRetainedEarnings = openingReFixed
+    ? openingReRecorded : balancingAdjustment;
+  if (balancingAdjustment !== 0 || !openingReFixed) {
+    const label = openingReFixed
+      ? 'Retained Earnings Roll-forward Adjustment'
+      : 'Opening Retained Earnings (balancing figure)';
+    lines.push(makeLine(openingReFixed ? 'retained-rollforward-adjustment' : 'opening-retained-balancing',
+      openingReFixed ? '3190' : '3100', label, 'equity', [{
+        id: 'equity:balancing', date: input.openingRetainedEarningsDate || asOfDate,
+        reference: 'Equity', description: label,
+        detail: `Assets Rs ${totalAssets.toLocaleString('en-PK')} − Liabilities Rs ${totalLiabilities.toLocaleString('en-PK')} − other equity Rs ${equityBeforeBalancing.toLocaleString('en-PK')} = Rs ${balancingAdjustment.toLocaleString('en-PK')}${balancingAdjustment < 0 ? ' (negative = accumulated loss)' : ''}`,
+        source: openingReFixed ? 'Retained earnings roll-forward' : 'Opening import balancing figure',
+        amount: balancingAdjustment,
+      }], openingReFixed
+        ? 'Unclassified movements since fixed opening retained earnings; derivation shown, review classification'
+        : 'Balancing figure at opening import; save it in Balance Sheet Setup/COA to fix it (editable/audited), negative = accumulated loss'));
+    if (openingReFixed) warnings.push(`Retained earnings roll-forward adjustment Rs ${balancingAdjustment.toLocaleString('en-PK')} — unclassified movements since opening; derivation in equity ledger.`);
+    else warnings.push('Opening retained earnings is the balancing figure; save it in Balance Sheet Setup to fix it at opening import date.');
   }
+  const recordedEquity = sumSection('equity');
+  const totalEquity = recordedEquity;
+  const liabilitiesAndEquity = round2(totalLiabilities + totalEquity);
+  const difference = round2(totalAssets - liabilitiesAndEquity);
+  const impliedEquity = totalEquity;
+  checks.push({ label: 'Assets = Liabilities + Equity', ok: difference === 0,
+    detail: `Assets Rs ${totalAssets.toLocaleString('en-PK')} = Liabilities Rs ${totalLiabilities.toLocaleString('en-PK')} + Equity Rs ${totalEquity.toLocaleString('en-PK')}` });
 
   return {
     shopId: input.shopId, shopName: input.shopName, asOfDate, lines,
     currentAssets, fixedAssets, totalAssets,
     currentLiabilities, nonCurrentLiabilities, totalLiabilities,
-    recordedEquity, liabilitiesAndEquity, difference, impliedEquity,
+    recordedEquity, totalEquity, openingRetainedEarnings,
+    openingRetainedEarningsFixed: openingReFixed,
+    priorRetainedEarnings: priorEarnings, currentMonthEarnings: profit,
+    balancingAdjustment, liabilitiesAndEquity, difference, impliedEquity,
     partnerAllocations: partners.map(p => ({
       partnerId: p.id, name: p.name, sharePercent: num(p.sharePercent),
       capital: partnerCapital.get(p.id) || 0,
@@ -962,17 +1016,24 @@ export function combineBalanceSheets(
   const currentLiabilities = sumSection('currentLiabilities');
   const nonCurrentLiabilities = sumSection('nonCurrentLiabilities');
   const totalLiabilities = round2(currentLiabilities + nonCurrentLiabilities);
-  const recordedEquity = sumSection('equity');
-  const liabilitiesAndEquity = round2(totalLiabilities + recordedEquity);
-  const difference = round2(totalAssets - liabilitiesAndEquity);
-  const impliedEquity = round2(totalAssets - totalLiabilities);
+  const equityBeforeBalancing = sumSection('equity');
+  const balancingAdjustment = round2(totalAssets - totalLiabilities - equityBeforeBalancing);
   const warnings = results.flatMap(r => r.warnings.map(w => `${r.shopName}: ${w}`));
-  if (interReceivable !== interPayable) {
-    warnings.push(`Inter-shop elimination mismatch: receivable Rs ${interReceivable.toLocaleString('en-PK')} vs payable Rs ${interPayable.toLocaleString('en-PK')}; both eliminated, mismatch remains in difference.`);
+  if (balancingAdjustment !== 0) {
+    lines.push(line('combined:retained-rollforward-adjustment','3190',
+      'Retained Earnings Roll-forward Adjustment (combined elimination)',
+      'equity', [{ id:'combined:balancing', date: asOfDate, reference:'Equity',
+        description:'Combined inter-shop elimination adjustment',
+        detail:`Inter-shop receivable Rs ${interReceivable.toLocaleString('en-PK')} vs payable Rs ${interPayable.toLocaleString('en-PK')}; Assets − Liabilities − other equity = Rs ${balancingAdjustment.toLocaleString('en-PK')}`,
+        source:'Combined elimination', amount: balancingAdjustment }],
+      'Derivation shown; review inter-shop mismatch'));
+    warnings.push(`Inter-shop elimination mismatch: receivable Rs ${interReceivable.toLocaleString('en-PK')} vs payable Rs ${interPayable.toLocaleString('en-PK')}; shown as retained earnings roll-forward adjustment.`);
   }
-  if (difference !== 0) {
-    warnings.push(`Combined difference Rs ${difference.toLocaleString('en-PK')} is shown, not forced.`);
-  }
+  const recordedEquity = sumSection('equity');
+  const totalEquity = recordedEquity;
+  const liabilitiesAndEquity = round2(totalLiabilities + totalEquity);
+  const difference = round2(totalAssets - liabilitiesAndEquity);
+  const impliedEquity = totalEquity;
   // Partner allocation only meaningful when one shop has partners;
   // combined preview sums same-name partners.
   const partnerMap = new Map<string, PartnerAllocation>();
@@ -987,7 +1048,12 @@ export function combineBalanceSheets(
   return {
     shopId: 'combined', shopName: 'Combined Shops', asOfDate, lines,
     currentAssets, fixedAssets, totalAssets, currentLiabilities,
-    nonCurrentLiabilities, totalLiabilities, recordedEquity,
+    nonCurrentLiabilities, totalLiabilities, recordedEquity, totalEquity,
+    openingRetainedEarnings: round2(results.reduce((s,r)=>s+r.openingRetainedEarnings,0)),
+    openingRetainedEarningsFixed: results.every(r=>r.openingRetainedEarningsFixed),
+    priorRetainedEarnings: round2(results.reduce((s,r)=>s+r.priorRetainedEarnings,0)),
+    currentMonthEarnings: round2(results.reduce((s,r)=>s+r.currentMonthEarnings,0)),
+    balancingAdjustment: round2(results.reduce((s,r)=>s+r.balancingAdjustment,0) + balancingAdjustment),
     liabilitiesAndEquity, difference, impliedEquity,
     partnerAllocations: [...partnerMap.values()],
     checks: [
@@ -1020,17 +1086,18 @@ export function balanceSheetExportLines(result: BalanceSheetResult): BalanceShee
     nonCurrentLiabilities: 'Non-current Liabilities', equity: 'Equity',
   };
   return [
-    { Section: 'As of', Code: '', Line: `${result.shopName} — ${result.asOfDate}`, Amount: 0, Notes: 'Difference shown, never forced' },
+    { Section: 'As of', Code: '', Line: `${result.shopName} — ${result.asOfDate}`, Amount: 0, Notes: 'Assets = Liabilities + Equity' },
     ...result.lines.map(l => ({
       Section: sectionLabel[l.section], Code: l.code, Line: l.label,
       Amount: l.amount, Notes: l.note,
     })),
     { Section: 'Totals', Code: '', Line: 'Total Assets', Amount: result.totalAssets, Notes: '' },
     { Section: 'Totals', Code: '', Line: 'Total Liabilities', Amount: result.totalLiabilities, Notes: '' },
-    { Section: 'Totals', Code: '', Line: 'Recorded Equity', Amount: result.recordedEquity, Notes: '' },
+    { Section: 'Totals', Code: '', Line: 'Total Equity', Amount: result.totalEquity, Notes: '' },
     { Section: 'Totals', Code: '', Line: 'Liabilities + Equity', Amount: result.liabilitiesAndEquity, Notes: '' },
-    { Section: 'Totals', Code: '', Line: 'Difference (Assets - Liabilities - Equity)', Amount: result.difference, Notes: 'Not forced' },
-    { Section: 'Totals', Code: '', Line: 'Implied Equity (Assets - Liabilities)', Amount: result.impliedEquity, Notes: '' },
+    { Section: 'Totals', Code: '', Line: 'Opening Retained Earnings (balancing figure)', Amount: result.openingRetainedEarnings, Notes: result.openingRetainedEarningsFixed ? 'Fixed at opening import' : 'Save in Setup to fix' },
+    { Section: 'Totals', Code: '', Line: 'Prior Months Retained Earnings', Amount: result.priorRetainedEarnings, Notes: '' },
+    { Section: 'Totals', Code: '', Line: 'Current Month Earnings', Amount: result.currentMonthEarnings, Notes: '' },
   ];
 }
 

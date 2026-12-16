@@ -58,3 +58,5 @@ Never run `20261212070000_employee_allowances.sql` again — it would drop later
 Never run `20261212150000_muse_add_funds.sql` again — it would drop later Muse SQL 24/25 finance reference types.
 
 Never run `20261216223000_muse_cross_shop_settlement.sql` again — it would drop later Muse SQL 24/25 finance reference types.
+
+- `20261217020000_muse_expense_rpc_sync_compat.sql` — Muse SQL 26, not run yet. Queued record/update expense compatibility defaults, legacy private, schema reload. Run after Muse SQL 25. Never run `20261214210000_muse_expense_accrual_period.sql` again once SQL 26 is applied.

@@ -30,9 +30,10 @@ test('Barakahu preliminary: assets 597168, liabilities 840845, equity -243677', 
   const r = computeBalanceSheet(barakahuInput(), '2026-12-14');
   assert.equal(r.totalAssets, 597168);
   assert.equal(r.totalLiabilities, 840845);
-  assert.equal(r.recordedEquity, 0);
-  assert.equal(r.difference, -243677);
-  assert.equal(r.impliedEquity, -243677);
+  assert.equal(r.openingRetainedEarnings, -243677);
+  assert.equal(r.totalEquity, -243677);
+  assert.equal(r.difference, 0);
+  assert.equal(r.totalAssets, r.totalLiabilities + r.totalEquity);
   // QBO/Xero classification: Zain AP + Hostelcity inter-shop current;
   // five loan providers long-term.
   assert.equal(r.currentLiabilities, 44810 + 123035);
@@ -86,6 +87,8 @@ test('combined eliminates inter-shop and Askari share counted once', () => {
   // Barakahu assets 597168 + Hostelcity cash 1000; receivable eliminated.
   assert.equal(combined.totalAssets, 598168);
   assert.equal(combined.totalLiabilities, 840845 - 123035);
+  assert.equal(combined.difference, 0);
+  assert.equal(combined.totalAssets, combined.totalLiabilities + combined.totalEquity);
 });
 
 test('COA mapping drives code/section; unmapped opening included once', () => {
@@ -189,8 +192,9 @@ test('Hostelcity draft: AbdurRafay + Talha term loans, ledger totals verified', 
   assert.equal(r.totalAssets, 30000 + 150000);
   assert.equal(r.currentLiabilities, 0);
   assert.equal(r.nonCurrentLiabilities, 14200 + 121121.36);
-  assert.equal(r.recordedEquity, 800000);
-  assert.equal(r.difference, 180000 - (14200 + 121121.36) - 800000);
+  assert.equal(r.openingRetainedEarnings, -755321.36);
+  assert.equal(r.totalEquity, 44678.64);
+  assert.equal(r.difference, 0);
   assert.deepEqual(r.partnerAllocations.map(p => [p.name, p.sharePercent, p.capital]),
     [['Talha', 50, 500000], ['Basit', 25, 300000], ['Maaz', 25, 0]]);
   const talhaLine = r.lines.find(l => l.code === '2180' && l.label.includes('Talha'))!;
@@ -247,4 +251,26 @@ test('Barakahu live Hostelcity Payable already 123035: adjustment skipped, no do
   assert.equal(r.totalLiabilities, 840845);
   assert.equal(r.lines.some(l => l.code === '2010'), false);
   assert.equal(r.lines.filter(l => l.code === '2020').reduce((sum,l)=>sum+l.amount,0), 123035);
+});
+
+test('fixed opening retained earnings + prior/current earnings roll-forward', () => {
+  const input = barakahuInput();
+  input.openingEntries = [...input.openingEntries, {
+    id: 'bs-opening:barakahu:opening-retained-earnings', shopId: 'barakahu',
+    accountCode: '3100', accountName: 'Opening Retained Earnings',
+    section: 'equity', accountType: 'retainedEarnings', amount: -250000,
+    openingDate: '2026-12-14', status: 'posted',
+  }];
+  input.priorRetainedEarnings = 2000;
+  input.currentMonthProfit = 4323;
+  const r = computeBalanceSheet(input, '2026-12-31');
+  assert.equal(r.openingRetainedEarnings, -250000);
+  assert.equal(r.openingRetainedEarningsFixed, true);
+  assert.equal(r.priorRetainedEarnings, 2000);
+  assert.equal(r.currentMonthEarnings, 4323);
+  assert.equal(r.balancingAdjustment, 0);
+  assert.equal(r.totalEquity, -243677);
+  assert.equal(r.difference, 0);
+  assert.ok(r.lines.find(l => l.code === '3110'));
+  assert.ok(r.lines.find(l => l.code === '3200')?.label.includes('Current Month'));
 });

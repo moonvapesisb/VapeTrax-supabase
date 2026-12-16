@@ -9,7 +9,7 @@ import {
   applyBalanceSheetTemplate, applyChartOfAccountsSeed,
   barakahuBalanceSheetTemplate, deleteBalanceSheetPartner,
   fetchBalanceSheet, hostelcityBalanceSheetTemplate,
-  reverseBalanceSheetPartner, upsertBalanceSheetPartner,
+  reverseBalanceSheetPartner, upsertBalanceSheetOpeningEntry, upsertBalanceSheetPartner,
   type BalanceSheetBundle,
 } from '../../lib/balanceSheet';
 import { BalanceSheetImportError, runBalanceSheetDraftImport } from '../../lib/balanceSheetImport';
@@ -125,6 +125,35 @@ export const BalanceSheetSetup: React.FC = () => {
       )}
       {bundle && (
         <div className="space-y-5">
+          <section className="glass-card p-5 space-y-3">
+            <h3 className="font-black">Opening Retained Earnings (balancing figure)</h3>
+            <p className="text-sm text-slate-600">
+              {formatCurrency(bundle.own.openingRetainedEarnings)}
+              {bundle.own.openingRetainedEarnings < 0 ? ' — negative accumulated loss' : ''}
+              {' · '}Assets {formatCurrency(bundle.own.totalAssets)} = Liabilities {formatCurrency(bundle.own.totalLiabilities)} + Equity {formatCurrency(bundle.own.totalEquity)}
+              {' · '}Current month earnings {formatCurrency(bundle.own.currentMonthEarnings)}
+            </p>
+            <p className="text-xs text-slate-500">
+              {bundle.own.openingRetainedEarningsFixed
+                ? 'Fixed at opening import. Edit/reverse/delete in Chart of Accounts ledger (audited); it is not recalculated daily.'
+                : 'Not fixed yet. Save it once at the opening import date; after that it stays fixed and prior/current month earnings roll forward from P&L.'}
+            </p>
+            {!bundle.own.openingRetainedEarningsFixed && (
+              <button className={btn} onClick={() => void act(
+                () => upsertBalanceSheetOpeningEntry({
+                  id: `bs-opening:${shopId}:opening-retained-earnings`,
+                  shopId: shopId!, accountCode: '3100',
+                  accountName: 'Opening Retained Earnings',
+                  section: 'equity', accountType: 'retainedEarnings',
+                  amount: bundle.own.openingRetainedEarnings,
+                  openingDate: (bundle.ownOpeningEntries.map((e:any)=>e.openingDate).filter(Boolean).sort()[0] || todayPk()),
+                  note: 'Opening retained earnings balancing figure: Assets - Liabilities - partner capital/drawings - prior/current earnings at opening import. Negative = accumulated loss.',
+                  source: 'Balance Sheet Setup balancing figure',
+                } as any),
+                'Opening retained earnings fixed. No cash/account balance changed.',
+              )}>Save opening retained earnings balancing figure</button>
+            )}
+          </section>
           <section className="glass-card p-5 space-y-3">
             <h3 className="font-black">{isHostelcity ? 'Hostelcity draft proposal' : 'Barakahu draft proposal / generic setup'}</h3>
             <p className="text-xs text-slate-500">

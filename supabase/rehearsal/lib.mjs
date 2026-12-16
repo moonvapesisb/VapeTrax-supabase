@@ -116,6 +116,10 @@ export const RERUN_UNSAFE = new Map([
   ['20261212070000_employee_allowances.sql', 'it would drop Muse SQL 24/25 finance reference types'],
   ['20261212150000_muse_add_funds.sql', 'it would drop Muse SQL 24/25 finance reference types'],
   ['20261216223000_muse_cross_shop_settlement.sql', 'it would drop Muse SQL 25 employeeAdvance finance reference types'],
+  // Muse SQL 26 adds defaults to record/update expense wrappers and
+  // moves legacy bodies private; SQL 23 alone fails removing defaults
+  // and would restore PGRST202 for queued expense calls.
+  ['20261214210000_muse_expense_accrual_period.sql', 'it would undo Muse SQL 26 expense RPC defaults/private legacy (queued PGRST202 returns)'],
 ]);
 
 /** Every migration in supabase/migrations, in filename (= apply) order. */

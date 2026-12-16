@@ -317,6 +317,9 @@ const executeItemRpc = (item: SyncOperation) => {
           p_expense_date: str(p.p_expense_date),
           p_account_id: str(p.p_account_id),
           p_vendor_id: optStr(p.p_vendor_id),
+          p_payment_date: optStr(p.p_payment_date),
+          p_service_period_start: optStr(p.p_service_period_start),
+          p_service_period_end: optStr(p.p_service_period_end),
         });
       case 'update_expense':
         return supabase.rpc('update_expense', {
@@ -331,6 +334,9 @@ const executeItemRpc = (item: SyncOperation) => {
           p_new_tx_id: optStr(p.p_new_tx_id),
           p_vendor_id: optStr(p.p_vendor_id),
           p_vendor_set: p.p_vendor_set === true,
+          p_payment_date: optStr(p.p_payment_date),
+          p_service_period_start: optStr(p.p_service_period_start),
+          p_service_period_end: optStr(p.p_service_period_end),
         });
       case 'delete_expense':
         return supabase.rpc('delete_expense', {

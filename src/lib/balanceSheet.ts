@@ -81,15 +81,22 @@ function shopInput(shop: any, asOfDate: string, yearStart: string): BalanceSheet
         detail: [f.accountName, f.sourceName, f.reference, f.note].filter(Boolean).join(' · '),
       })),
   ];
-  const pl = computeProfitLoss(
-    shop.sales || [],
-    shop.expenses || [],
-    shop.bills || [],
+  const openingEntries = shop.openingEntries || [];
+  const openingRe = openingEntries.find((e:any)=>e.accountType==='retainedEarnings' && String(e.status||'posted')==='posted');
+  const openingDate = openingRe?.openingDate || openingEntries
+    .map((e:any)=>e.openingDate).filter(Boolean).sort()[0] || null;
+  const dayAfter = (d:string)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+1);return x.toISOString().slice(0,10);};
+  const monthStart = asOfDate.slice(0,8)+'01';
+  const prevMonthEnd = (()=>{const x=new Date(monthStart+'T12:00:00Z');x.setUTCDate(0);return x.toISOString().slice(0,10);})();
+  const earningsStart = openingDate ? dayAfter(openingDate) : yearStart;
+  const plFor = (startDate:string,endDate:string)=> startDate>endDate ? null : computeProfitLoss(
+    shop.sales || [], shop.expenses || [], shop.bills || [],
     new Set<string>((shop.inventoryExpenseIds || []).map(String)),
-    shop.products || [],
-    { startDate: yearStart, endDate: asOfDate },
-    { vendorNames, customerNames, accountNames, otherIncome },
-  );
+    shop.products || [], { startDate, endDate },
+    { vendorNames, customerNames, accountNames, otherIncome });
+  const priorPl = plFor(earningsStart, prevMonthEnd);
+  const pl = plFor(earningsStart>monthStart?earningsStart:monthStart, asOfDate)
+    || plFor(asOfDate, asOfDate)!;
   const profitLedger = pl.ledgers['net-profit'];
   return {
     shopId: String(shop.shopId),
@@ -108,6 +115,9 @@ function shopInput(shop: any, asOfDate: string, yearStart: string): BalanceSheet
     chartOfAccounts: shop.chartOfAccounts || [],
     coaMappings: shop.coaMappings || [],
     currentYearProfit: pl.netProfit,
+    currentMonthProfit: pl.netProfit,
+    priorRetainedEarnings: priorPl?.netProfit || 0,
+    openingRetainedEarningsDate: openingDate,
     creditWaiverExpense: pl.creditWaiver,
     currentYearProfitEntries: (profitLedger?.entries || []).map(e => ({
       id: e.id, date: e.date, reference: e.reference,

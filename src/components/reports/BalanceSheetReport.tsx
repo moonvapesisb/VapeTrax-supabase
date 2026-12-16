@@ -67,7 +67,7 @@ export const BalanceSheetReport: React.FC = () => {
         <div>
           <h2 className="text-xl font-black text-slate-900">Balance Sheet</h2>
           <p className="text-xs text-slate-500">
-            Admin only · assets, liabilities and equity · difference shown, never forced
+            Admin only · Assets = Liabilities + Equity · opening retained earnings balancing figure, current month earnings from P&L
           </p>
         </div>
         <label className="text-xs font-bold text-slate-500">As of
@@ -103,9 +103,9 @@ export const BalanceSheetReport: React.FC = () => {
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             {[['Total Assets', result.totalAssets],
               ['Total Liabilities', result.totalLiabilities],
-              ['Recorded Equity', result.recordedEquity],
-              ['Difference', result.difference],
-              ['Implied Equity', result.impliedEquity]].map(([label, value]: any) => (
+              ['Total Equity', result.totalEquity],
+              ['Liabilities + Equity', result.liabilitiesAndEquity],
+              ['Current Month Earnings', result.currentMonthEarnings]].map(([label, value]: any) => (
               <div key={label} className="glass-card p-4">
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{label}</p>
                 <p className={cn('text-xl font-black mt-1', Number(value) < 0 && 'text-rose-600')}>
@@ -158,8 +158,8 @@ export const BalanceSheetReport: React.FC = () => {
               <div key={p.partnerId} className="flex flex-wrap gap-3 text-sm border-b pb-2">
                 <strong>{p.name} {p.sharePercent}%</strong>
                 <span>Capital {formatCurrency(p.capital)}</span>
-                <span>Current-year P&amp;L share {formatCurrency(p.currentYearProfitShare)}</span>
-                <span>Implied equity share {formatCurrency(p.impliedEquityShare)}</span>
+                <span>Current month earnings share {formatCurrency(p.currentYearProfitShare)}</span>
+                <span>Equity share {formatCurrency(p.impliedEquityShare)}</span>
               </div>
             ))}
             {!result.partnerAllocations.length && (

@@ -44,6 +44,8 @@ Naming rule:
 
 | 25 | `20261216224500_muse_employee_advances.sql` | Employee Advances: source Cash/Online falls, Employee Advance Receivable (Other Current Asset, COA 1150) rises, no salary/P&L expense; recover by gross salary-bill deduction (net cash remainder), cash/online repayment, or separate allowance-overuse deduction; installment plan, per-employee outstanding, employee code own view + printable salary/advance statement (gross, advances, deductions, net pending, carried forward), per-employee salary cycle/joining/leaving/rate effective dates (default accrual cycle-start month, due after cycle end configurable, optional daily split, pro-rata, idempotent salary bill generation), admin edit/reverse/delete, over-recovery blocked | Not run yet |
 
+| 26 | `20261217020000_muse_expense_rpc_sync_compat.sql` | Expense RPC sync compatibility: queued record/update expense calls omitting accrual args resolve via defaults (fixes PGRST202), legacy implementations private, no ambiguous overloads, deleted edit never recreates | Not run yet |
+
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
 Other SQL folders (`diagnostics`, `tests`, `ops`, `rehearsal`, `clone`) contain checks, tests, snapshots and clone/setup scripts. They are not production migrations and must not be run blindly in live Supabase.
