@@ -1055,8 +1055,20 @@ const InvoiceModal: React.FC<{ sale: any, customer: any, busy?: boolean, canEdit
             <div className="w-64 space-y-3">
               <div className="flex justify-between text-sm text-gray-500">
                 <span>Subtotal</span>
-                <span>{formatCurrency(sale.totalAmount)}</span>
+                <span>{formatCurrency(sale.loyaltyGrossAmount ?? sale.totalAmount)}</span>
               </div>
+              {Number(sale.loyaltyRedeemValue) > 0 && (
+                <div className="flex justify-between text-sm font-bold text-amber-700">
+                  <span>Moon Points ({sale.loyaltyRedeemPoints} pts)</span>
+                  <span>−{formatCurrency(sale.loyaltyRedeemValue)}</span>
+                </div>
+              )}
+              {Number(sale.loyaltyEarnPoints) > 0 && (
+                <div className="flex justify-between text-sm font-bold text-amber-700">
+                  <span>Moon Points earned</span>
+                  <span>+{sale.loyaltyEarnPoints} pts</span>
+                </div>
+              )}
               <div className="flex justify-between text-sm text-gray-500">
                 <span>Tax (0%)</span>
                 <span>Rs 0</span>

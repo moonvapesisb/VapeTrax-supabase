@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { parseBottleSizeMl } from './bottles';
 import { syncFinanceFromCloud } from './sync';
+import { reverseMoonSale } from './moonPoints';
 
 interface ReversalBottleChange {
   bottleId?: string;
@@ -22,6 +23,9 @@ interface ReversalSaleItem {
 export interface ReversalSaleInput {
   id: string;
   customerId?: string | null;
+  loyaltyCustomerId?: string | null;
+  loyaltyRedeemPoints?: number | null;
+  loyaltyEarnPoints?: number | null;
   paymentMethod?: string | null;
   totalAmount?: number;
   splitAmounts?: { credit?: number } | null;
@@ -35,6 +39,14 @@ export const reverseSaleImpact = async (
   isEdit: boolean = false,
   deleteSale: boolean = false,
 ) => {
+  const hasMoonPoints = !!sale.loyaltyCustomerId
+    || Number(sale.loyaltyRedeemPoints) > 0
+    || Number(sale.loyaltyEarnPoints) > 0;
+  if (hasMoonPoints && isEdit) {
+    throw new Error(
+      'This receipt has Moon Points on it and cannot be edited. '
+      + 'Delete it (points reverse automatically) and make a new sale.');
+  }
   const bottleUpdates: Array<Record<string, unknown>> = [];
   const productUpdates: Array<Record<string, unknown>> = [];
   const inventoryLogs: Array<Record<string, unknown>> = [];
@@ -139,6 +151,19 @@ export const reverseSaleImpact = async (
       details: error.details,
       hint: error.hint,
     });
+  }
+
+  // Moon Points: a deleted/returned sale reverses its earn/redeem
+  // (admin only, idempotent server-side). If this fails the sale is
+  // already reversed, so say so plainly for a manual ledger fix.
+  if (hasMoonPoints && deleteSale) {
+    try {
+      await reverseMoonSale(shopId, sale.id, 'Sale returned/deleted');
+    } catch (moonError: any) {
+      throw new Error(
+        `Sale reversed, but Moon Points reversal failed: ${moonError?.message || moonError}. `
+        + 'Reverse the points entry manually in Moon Points > Ledger.');
+    }
   }
 
   // Reversals are never written optimistically to Dexie; refresh from server after RPC succeeds.

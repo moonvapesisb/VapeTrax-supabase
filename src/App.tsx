@@ -28,6 +28,7 @@ import ManageCash from './pages/ManageCash';
 import Finance from './pages/Finance';
 import ChartOfAccounts from './pages/ChartOfAccounts';
 import EmployeeAllowance from './pages/EmployeeAllowance';
+import MoonPoints from './pages/MoonPoints';
 import Utilities from './pages/Utilities';
 import { AccountReconciliation } from './pages/AccountReconciliation';
 
@@ -147,6 +148,12 @@ function App() {
             <Route path="/employee-allowance" element={
               <ProtectedRoute>
                 <Layout><EmployeeAllowance /></Layout>
+              </ProtectedRoute>
+            } />
+
+            <Route path="/moon-points" element={
+              <ProtectedRoute requiredRole="admin">
+                <Layout><MoonPoints /></Layout>
               </ProtectedRoute>
             } />
 

@@ -48,6 +48,7 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
     name: 'Shop Management',
     children: [
       { name: 'Employee Allowance', path: '/employee-allowance', roles: ['admin', 'cashier'] },
+      { name: 'Moon Points', path: '/moon-points', roles: ['admin'] },
       { name: 'Utilities', path: '/utilities', roles: ['admin', 'cashier'] },
     ],
   },

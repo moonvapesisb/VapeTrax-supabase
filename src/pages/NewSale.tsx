@@ -57,6 +57,12 @@ import {
   type AllowanceMonth, type AllowanceProfile,
 } from '../lib/customerLedger';
 import { fetchAllowanceProfiles, fetchCustomerSales, fetchManualUsage } from '../lib/allowances';
+import MoonPointsPanel from '../components/pos/MoonPointsPanel';
+import type { MoonCustomer, MoonLookupResult } from '../lib/moonPoints';
+import {
+  checkRedemption, earnPointsForSale,
+  type MoonPointsSettings,
+} from '../lib/moonPointsCalc';
 
 const CART_KEY = 'vapetrax_cart';
 
@@ -274,6 +280,24 @@ const NewSale: React.FC = () => {
   // checkout. Loaded when an employee customer is selected; any failure
   // (e.g. migration 070000 not applied yet) silently hides the banner.
   const [allowanceInfo, setAllowanceInfo] = useState<{ profile: AllowanceProfile; month: AllowanceMonth } | null>(null);
+  // Moon Points (SQL 27): shared loyalty customer for this sale.
+  // Redemption is a discount settled from the points liability: the
+  // sale total is the payable after points, COGS unchanged.
+  const [moonCustomer, setMoonCustomer] = useState<MoonCustomer | null>(null);
+  const [moonSettings, setMoonSettings] = useState<MoonPointsSettings | null>(null);
+  const [moonEnabledForShop, setMoonEnabledForShop] = useState(true);
+  const [moonRedeemInput, setMoonRedeemInput] = useState('');
+  const [moonFreeRefill, setMoonFreeRefill] = useState(false);
+  const [moonReceipt, setMoonReceipt] = useState<{
+    name: string; earned: number; redeemed: number; balance: number;
+  } | null>(null);
+  const selectMoonCustomer = (result: MoonLookupResult | null) => {
+    setMoonCustomer(result?.customer ?? null);
+    setMoonSettings(result?.settings ?? null);
+    setMoonEnabledForShop(result?.enabledForShop ?? true);
+    setMoonRedeemInput('');
+    setMoonFreeRefill(false);
+  };
   useEffect(() => {
     let cancelled = false;
     setAllowanceInfo(null);
@@ -485,7 +509,37 @@ const NewSale: React.FC = () => {
 
   const subtotal = cart.reduce((acc, item) => acc + (item.unitPrice * item.quantity), 0);
   const tax = 0; // configurable later
-  const totalAmount = subtotal + tax;
+  const grossAmount = subtotal + tax;
+  const moonLines = useMemo(() => cart.map(item => ({
+    category: item.category, saleType: item.saleType,
+    quantity: item.quantity, refillAmount: item.refillAmount,
+    unitPrice: item.unitPrice, totalPrice: item.unitPrice * item.quantity,
+  })), [cart]);
+  const moonRedemption = useMemo(() => {
+    if (isEditing || !moonCustomer || !moonSettings) return null;
+    return checkRedemption({
+      points: moonFreeRefill
+        ? moonSettings.freeRefillThresholdPoints
+        : (parseInt(moonRedeemInput, 10) || 0),
+      balancePoints: moonCustomer.balancePoints,
+      grossTotal: grossAmount,
+      lines: moonLines,
+      settings: moonSettings,
+      freeRefill: moonFreeRefill,
+    });
+  }, [isEditing, moonCustomer, moonSettings, moonFreeRefill,
+    moonRedeemInput, grossAmount, moonLines]);
+  const moonRedeemValue = moonRedemption?.ok ? moonRedemption.valueRs : 0;
+  const totalAmount = grossAmount - moonRedeemValue;
+  const moonPaidCashOnline = paymentMethod === 'cash' || paymentMethod === 'online'
+    ? totalAmount
+    : paymentMethod === 'split'
+      ? (Number(splitAmounts.cash) || 0) + (Number(splitAmounts.online) || 0)
+      : 0;
+  const moonEarnPreview = !isEditing && moonCustomer && moonSettings
+    && moonEnabledForShop
+    ? earnPointsForSale(moonLines, moonSettings, moonPaidCashOnline)
+    : 0;
 
   // Cash / online / credit parts of the cart as it stands (edit pickers and
   // the confirmation summary read these).
@@ -593,6 +647,24 @@ const NewSale: React.FC = () => {
     if (paymentMethod === 'credit' && !selectedCustomerId) {
       toast.error('Customer must be selected for credit sales');
       return false;
+    }
+
+    if (isEditing && (editSale?.loyaltyCustomerId
+      || Number(editSale?.loyaltyRedeemPoints) > 0
+      || Number(editSale?.loyaltyEarnPoints) > 0)) {
+      toast.error('This receipt has Moon Points on it and cannot be edited. Delete it (points reverse automatically) and make a new sale.', { duration: 8000 });
+      return false;
+    }
+    if (!isEditing && moonCustomer) {
+      if (!moonEnabledForShop) {
+        toast.error('Moon Points is switched off for this shop. Remove the Moon Points customer to continue.');
+        return false;
+      }
+      if ((moonFreeRefill || moonRedeemInput.trim() !== '')
+        && moonRedemption && !moonRedemption.ok) {
+        toast.error(moonRedemption.reason || 'Moon Points redemption is not valid for this bill.');
+        return false;
+      }
     }
 
     if (paymentMethod === 'split') {
@@ -908,7 +980,17 @@ const NewSale: React.FC = () => {
         updatedAt: timestampIso,
         // Which app build and device sent this sale (counted per build on the server).
         clientBuild: CLIENT_BUILD,
-        deviceId: getDeviceId()
+        deviceId: getDeviceId(),
+        // Moon Points snapshot: totalAmount above is the payable after
+        // the points discount; gross/redeem/earn ride along for the
+        // receipt and the server recomputes them at sync.
+        ...(moonCustomer ? {
+          loyaltyCustomerId: moonCustomer.id,
+          loyaltyGrossAmount: grossAmount,
+          loyaltyRedeemPoints: moonRedemption?.ok ? moonRedemption.points : 0,
+          loyaltyRedeemValue: moonRedeemValue,
+          loyaltyEarnPoints: moonEarnPreview,
+        } : {}),
       };
       
       let creditIncrement = 0;
@@ -968,7 +1050,15 @@ const NewSale: React.FC = () => {
               p_bottle_updates: bottleUpdates,
               p_product_updates: productUpdates,
               p_customer_id: selectedCustomerId,
-              p_credit_increment: creditIncrement
+              p_credit_increment: creditIncrement,
+              ...(moonCustomer ? {
+                p_loyalty: {
+                  customerId: moonCustomer.id,
+                  redeemPoints: moonRedemption?.ok ? moonRedemption.points : 0,
+                  redeemValueRs: moonRedeemValue,
+                  freeRefill: moonFreeRefill,
+                },
+              } : {})
             },
             localRollback: ledger.rollback,
             status: 'pending',
@@ -978,6 +1068,15 @@ const NewSale: React.FC = () => {
         },
       );
 
+      setMoonReceipt(moonCustomer ? {
+        name: moonCustomer.name,
+        earned: moonEarnPreview,
+        redeemed: moonRedemption?.ok ? moonRedemption.points : 0,
+        balance: moonCustomer.balancePoints
+          - (moonRedemption?.ok ? moonRedemption.points : 0)
+          + moonEarnPreview,
+      } : null);
+      selectMoonCustomer(null);
       setCart([]);
       setSelectedCustomerId(null);
       setPaymentMethod('cash');
@@ -987,7 +1086,7 @@ const NewSale: React.FC = () => {
       setShowSuccessOverlay(true);
       setTimeout(() => {
         setShowSuccessOverlay(false);
-      }, 1200);
+      }, moonCustomer ? 4000 : 1200);
 
     } catch (error: any) {
       console.error('Sale completion error:', error);
@@ -1239,6 +1338,13 @@ const NewSale: React.FC = () => {
             <div>
               <h2 className="text-base font-bold text-slate-900 tracking-tight">Sale Completed!</h2>
               <p className="text-slate-400 font-medium text-xs">Your cart has been cleared.</p>
+              {moonReceipt && (
+                <p className="text-amber-700 font-bold text-xs mt-1">
+                  Moon Points — {moonReceipt.name}: +{moonReceipt.earned} earned
+                  {moonReceipt.redeemed > 0 ? `, −${moonReceipt.redeemed} redeemed` : ''}
+                  {' '}· balance {moonReceipt.balance} pts
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -1517,6 +1623,25 @@ const NewSale: React.FC = () => {
               </div>
             )}
 
+            {!isEditing && (
+              <MoonPointsPanel
+                shopId={shopId}
+                lines={moonLines}
+                grossTotal={grossAmount}
+                paidCashOnline={moonPaidCashOnline}
+                customer={moonCustomer}
+                settings={moonSettings}
+                enabledForShop={moonEnabledForShop}
+                earnPreview={moonEarnPreview}
+                redeemInput={moonRedeemInput}
+                freeRefill={moonFreeRefill}
+                redemption={moonRedemption}
+                onSelect={selectMoonCustomer}
+                onRedeemInput={setMoonRedeemInput}
+                onFreeRefill={setMoonFreeRefill}
+              />
+            )}
+
             {/* Sale Date: the receipt's date when editing, an optional override for a new sale */}
             {isEditing ? (
               <div className="space-y-1">
@@ -1731,6 +1856,17 @@ const NewSale: React.FC = () => {
 
           {/* Totals */}
           <div className="pt-2 border-t border-slate-100">
+            {moonRedeemValue > 0 && (
+              <>
+                <div className="flex justify-between text-sm font-semibold text-slate-500">
+                  <span>Bill total</span><span>{formatCurrency(grossAmount)}</span>
+                </div>
+                <div className="flex justify-between text-sm font-bold text-amber-700">
+                  <span>Moon Points ({moonRedemption?.points} pts)</span>
+                  <span>−{formatCurrency(moonRedeemValue)}</span>
+                </div>
+              </>
+            )}
             <div className="flex justify-between items-end">
               <span className="text-xl font-black text-slate-900 mb-[2px]">Total</span>
               <span className="text-[32px] leading-none font-black text-violet-600 tracking-tight">{formatCurrency(totalAmount)}</span>

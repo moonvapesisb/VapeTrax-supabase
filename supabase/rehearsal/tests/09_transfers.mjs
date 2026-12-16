@@ -491,19 +491,21 @@ ok('the history stays readable by both shops', await seen(A) === total && await 
 // 13. The migration again, and its verify script
 // ---------------------------------------------------------------------
 const before = await dbState(db);
-const rows = lastRows(await db.exec(read(FILE.path)));
-// The old file replaces preview/transfer with its stock-only versions;
-// Muse SQL 10 is the later migration and must be re-applied after it.
-await db.exec(read(FILE10.path));
+// Muse SQL 27 deliberately lets anon call loyalty_portal_login, so
+// the old file's own anon_has_nothing validation now refuses a rerun
+// on the final state and rolls back (it is RERUN_UNSAFE already: it
+// would also undo Muse SQL 10). Nothing may change.
+await expectError('rerunning the old migration on final state is refused by its anon guard',
+  () => db.exec(read(FILE.path)),
+  /anon_has_nothing.*loyalty_portal_login/);
+await db.exec('rollback').catch(() => {});
 const diff = stateDiff(before, await dbState(db));
-ok('running the old migration then Muse SQL 10 again changes nothing (schema, rights, policies, functions, rows)', diff.length === 0, showDiff(diff));
-ok('its validation table: every check ok', rows.length > 5 && rows.every(x => x.ok === true), JSON.stringify(rows));
+ok('refused rerun changes nothing (schema, rights, policies, functions, rows)', diff.length === 0, showDiff(diff));
 const v = JSON.parse((await q1(VERIFY)).jsonb_pretty);
 ok('verify_20261012200000: all_checks_passed', v.all_checks_passed === true, JSON.stringify(v.checks));
 ok('verify_20261012200000: counts the transfers', v.counts.stock_transfers === total && v.counts.transfer_lines === 14 && v.counts.transfer_logs === 2 * v.counts.transfer_lines, JSON.stringify(v.counts));
-ok('the migration ledger records it (once), and its validation table says so',
-  (await q1(`select count(*)::int as n from private.schema_migrations where version = '20261012200000'`)).n === 1
-  && rows.some(x => x.check === 'migration_ledger' && x.ok === true && /recorded/.test(x.detail)), JSON.stringify(rows));
+ok('the migration ledger records it (once)',
+  (await q1(`select count(*)::int as n from private.schema_migrations where version = '20261012200000'`)).n === 1);
 
 await db.close();
 

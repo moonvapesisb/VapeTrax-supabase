@@ -49,7 +49,13 @@ import {
 
 // Functions that anon may call on purpose. Empty today: add a signature
 // here (schema.name(arg types)) only with a comment saying why.
-const ANON_CALLABLE = new Set([]);
+const ANON_CALLABLE = new Set([
+  // Muse SQL 27: website Moon Points portal login. Anon may call it
+  // with the public anon key; the PIN is verified against its bcrypt
+  // hash inside the security-definer function and every failure is the
+  // same generic 'Invalid mobile or PIN'. No table access for anon.
+  'public.loyalty_portal_login(text, text)',
+]);
 // Functions allowed to run without a fixed search_path: Supabase's own.
 const NO_SEARCH_PATH_OK = new Set(['public.rls_auto_enable()']);
 // Migrations that are NOT safe to run again once later files have run:

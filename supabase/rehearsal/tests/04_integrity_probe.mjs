@@ -155,10 +155,12 @@ ok(`after all migrations: no name, phone, email or user id in the output (${la.c
 ok(`control: the leak check also looks for phones as bare digits (${la.phones} phones)`, la.phones >= 3, `(${la.phones})`);
 ok('control: a phone printed as bare digits is caught',
   (await leaks(all, { duplicate_phone_groups: [{ key: '923004445556', rows: 2 }] })).leaked.includes('923004445556'));
-eq('after all migrations: RLS everywhere, anon has no table rights, anon can call no function, nothing below zero',
+// Muse SQL 27 deliberately lets anon call exactly one function:
+// loyalty_portal_login (PIN verified inside, generic error, lockout).
+eq('after all migrations: RLS everywhere, anon has no table rights, anon can call only loyalty_portal_login, nothing below zero',
   [ra.json.summary.rls_on_every_public_table, ra.json.summary.anon_has_no_table_privileges,
    ra.json.summary.functions_anon_can_call, ra.json.summary.products_below_zero, ra.json.summary.bottles_below_zero],
-  [true, true, [], 0, 0]);
+  [true, true, ['public.loyalty_portal_login(text, text)'], 0, 0]);
 
 // 3b. The probe is meant for live as recorded in MIGRATIONS_LOG.md: the
 //     replica plus the two applied migrations, each run once, as they ran.

@@ -147,6 +147,7 @@ const Sidebar: React.FC = () => {
     'Manage Cash': Wallet,
     'Account Reconciliation': ClipboardCheck,
     'Employee Allowance': KeyRound,
+    'Moon Points': Moon,
     Utilities: Zap,
   };
   const visibleSections = visibleSidebarSections(userRole);

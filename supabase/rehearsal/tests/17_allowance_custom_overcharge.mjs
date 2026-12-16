@@ -117,9 +117,9 @@ ok('current month default custom: over 7 x Rs90 = 630',
 await call('upsert_employee_allowance', profileArgs({
   p_overuse_charge_mode: 'sale_price',
 }));
-ok('sale-price option recalculates current month only',
-  (await usage('custom-current-ml')).rate === 20
-  && (await usage('custom-current-ml')).amount === 140
+ok('sale-price option recalculates current month only (Rs100/ml after Muse SQL 27 refill correction)',
+  (await usage('custom-current-ml')).rate === 100
+  && (await usage('custom-current-ml')).amount === 700
   && (await usage('custom-dec12')).amount === 270);
 
 // Switch to custom: current month recalculates, December does not.
@@ -181,8 +181,8 @@ await call('upsert_employee_allowance', profileArgs({
   p_custom_over_ml_rate: 10, p_custom_over_coil_amount: 500,
 }));
 ok('switch back to sale price recalculates current month',
-  (await usage('custom-current-ml')).rate === 20
-  && (await usage('custom-current-ml')).amount === 140
+  (await usage('custom-current-ml')).rate === 100
+  && (await usage('custom-current-ml')).amount === 700
   && (await usage('custom-current-coil')).rate === 800
   && (await usage('custom-current-coil')).amount === 800);
 

@@ -112,6 +112,11 @@ checks as (
       and not has_table_privilege('anon', 'public.finance_transactions', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
       and not exists (select 1 from fns f
                        where f.prorettype not in ('trigger'::regtype, 'event_trigger'::regtype)
+                         -- Muse SQL 27: the one deliberate anon RPC is
+                         -- the Moon Points portal login (not finance;
+                         -- PIN verified inside, generic error, lockout).
+                         and not (f.nspname = 'public'
+                                  and f.proname = 'loyalty_portal_login')
                          and has_function_privilege('anon', f.oid, 'EXECUTE')),
 
     'realtime_publication_ready',

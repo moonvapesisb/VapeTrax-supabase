@@ -198,6 +198,15 @@ const executeItemRpc = (item: SyncOperation) => {
           p_sale_data: (sent.p_sale_data ?? {}) as Json,
           p_shop_id: str(sent.p_shop_id),
         };
+        // Moon Points sales go through the atomic wrapper (same
+        // arguments + p_loyalty); older queued sales keep the plain
+        // checkout. SQL 27 must be live before a loyalty sale syncs.
+        if (sent.p_loyalty) {
+          return (supabase as any).rpc('process_checkout_with_loyalty', {
+            ...args,
+            p_loyalty: sent.p_loyalty,
+          });
+        }
         return supabase.rpc('process_checkout', args);
       }
       case 'process_stock_adjustment': {

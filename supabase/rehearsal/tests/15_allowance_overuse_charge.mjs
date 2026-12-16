@@ -87,18 +87,20 @@ const usage = async id => q1(
      from public.allowance_usage where id = $1`, [id]);
 
 // Existing Sabtain December corrected flavour-wise at sale price.
+// Muse SQL 27 lifts the seeded Rs20/ml refill rate to Rs100/ml
+// (approved 3ml = Rs300), so sale-price overuse is Rs100/ml here.
 const d9 = await usage('sab-dec9');
 const d10 = await usage('sab-dec10');
 const d12 = await usage('sab-dec12');
-ok('Sabtain 27ml: within 20, over 7 x Rs20 sale price = 140',
-  d9.within_q === 20 && d9.over_q === 7 && d9.rate === 20 && d9.over_charge === 140);
-ok('Sabtain +2ml: over 2 x Rs20 = 40 (not whole overage again)',
-  d10.within_q === 0 && d10.over_q === 2 && d10.amount === 40);
-ok('Sabtain +3ml: over 3 x Rs20 = 60; December 32/20 charge Rs240',
-  d12.amount === 60 && d9.amount + d10.amount + d12.amount === 240);
+ok('Sabtain 27ml: within 20, over 7 x Rs100 sale price = 700',
+  d9.within_q === 20 && d9.over_q === 7 && d9.rate === 100 && d9.over_charge === 700);
+ok('Sabtain +2ml: over 2 x Rs100 = 200 (not whole overage again)',
+  d10.within_q === 0 && d10.over_q === 2 && d10.amount === 200);
+ok('Sabtain +3ml: over 3 x Rs100 = 300; December 32/20 charge Rs1200',
+  d12.amount === 300 && d9.amount + d10.amount + d12.amount === 1200);
 const sabBalance = Number((await q1(
   `select "creditBalance"::float8 as b from public.customers where id = 'cust-sabtain-a'`)).b);
-ok('customer balance corrected 560 -> 240, rerun idempotent', sabBalance === 240);
+ok('customer balance corrected 560 -> 1200, rerun idempotent', sabBalance === 1200);
 ok('allowance expense stays cost-only (20ml x 53 = 1060)',
   d9.expense === 1060);
 
@@ -113,8 +115,8 @@ const combined = await call(A, 'get_employee_allowance_combined', {
 });
 const shopA = combined.shops.find(s => s.isThisShop);
 ok('combined returns credit outstanding + stored breakdown',
-  Number(shopA.creditBalance) === 240
-  && shopA.manualUsage.find(u => u.id === 'sab-dec12').overCharge === 60);
+  Number(shopA.creditBalance) === 1200
+  && shopA.manualUsage.find(u => u.id === 'sab-dec12').overCharge === 300);
 
 // January: crossing, then already-over incremental charge.
 const jan1 = await call(A, 'upsert_allowance_usage', {
@@ -127,16 +129,16 @@ const jan2 = await call(A, 'upsert_allowance_usage', {
   p_id: 'jan-2', p_shop_id: A, p_allowance_id: 'allow-sabtain-a',
   p_usage_date: '2027-01-11', p_kind: 'ml', p_quantity: 5, p_product_id: 'flavour-a',
 });
-ok('crossing 5ml: within 2 + over 3 x Rs20 = 60, month charge 60',
+ok('crossing 5ml: within 2 + over 3 x Rs100 = 300, month charge 300',
   Number(jan2.withinQuantity) === 2 && Number(jan2.overQuantity) === 3
-  && Number(jan2.chargeRate) === 20 && Number(jan2.amountPayable) === 60
-  && Number(jan2.monthCharge) === 60);
+  && Number(jan2.chargeRate) === 100 && Number(jan2.amountPayable) === 300
+  && Number(jan2.monthCharge) === 300);
 const jan3 = await call(A, 'upsert_allowance_usage', {
   p_id: 'jan-3', p_shop_id: A, p_allowance_id: 'allow-sabtain-a',
   p_usage_date: '2027-01-12', p_kind: 'ml', p_quantity: 3, p_product_id: 'flavour-a',
 });
-ok('already over +3ml charges 60 only, month charge 120',
-  Number(jan3.amountPayable) === 60 && Number(jan3.monthCharge) === 120);
+ok('already over +3ml charges 300 only, month charge 600',
+  Number(jan3.amountPayable) === 300 && Number(jan3.monthCharge) === 600);
 
 // Backdated entry shifts later splits; delete recalculates back.
 await call(A, 'upsert_allowance_usage', {
@@ -146,15 +148,15 @@ await call(A, 'upsert_allowance_usage', {
 ok('backdated 2ml recalculates later entries chronologically',
   (await usage('jan-1')).over_q === 0
   && (await usage('jan-2')).over_q === 5
-  && (await usage('jan-2')).amount === 100
-  && (await usage('jan-3')).amount === 60);
+  && (await usage('jan-2')).amount === 500
+  && (await usage('jan-3')).amount === 300);
 await call(A, 'delete_allowance_usage', { p_usage_id: 'jan-0', p_shop_id: A });
 const jan1AfterDelete = await usage('jan-1');
 const jan2AfterDelete = await usage('jan-2');
 ok('delete recalculates month back to crossing split',
   jan1AfterDelete.within_q === 18
   && jan2AfterDelete.within_q === 2
-  && jan2AfterDelete.amount === 60,
+  && jan2AfterDelete.amount === 300,
   JSON.stringify({ jan1AfterDelete, jan2AfterDelete }));
 
 // Edit earlier entry down: later over charge disappears.

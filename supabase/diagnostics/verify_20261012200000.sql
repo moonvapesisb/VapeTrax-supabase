@@ -55,8 +55,12 @@ checks as (
                   where to_regclass(t.name) is not null
                     and has_table_privilege('anon', to_regclass(t.name), 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')),
     'anon_cannot_run_any_function',
+      -- Muse SQL 27: the one deliberate anon RPC is the Moon Points
+      -- portal login (PIN verified inside, generic error, lockout).
       not exists (select 1 from fns f
                   where f.prorettype not in ('trigger'::regtype, 'event_trigger'::regtype)
+                    and not (f.nspname = 'public'
+                             and f.proname = 'loyalty_portal_login')
                     and has_function_privilege('anon', f.oid, 'EXECUTE')),
     'every_function_fixes_search_path',
       not exists (select 1 from fns f

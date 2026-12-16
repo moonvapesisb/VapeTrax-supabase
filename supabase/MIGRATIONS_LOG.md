@@ -60,3 +60,5 @@ Never run `20261212150000_muse_add_funds.sql` again — it would drop later Muse
 Never run `20261216223000_muse_cross_shop_settlement.sql` again — it would drop later Muse SQL 24/25 finance reference types.
 
 - `20261217020000_muse_expense_rpc_sync_compat.sql` — Muse SQL 26, not run yet. Queued record/update expense compatibility defaults, legacy private, schema reload. Run after Muse SQL 25. Never run `20261214210000_muse_expense_accrual_period.sql` again once SQL 26 is applied.
+
+- `20261217030000_muse_moon_points.sql` — Muse SQL 27, not run yet. Moon Points loyalty (shared customer mobile/QR/PIN, versioned effective-dated settings + audit, FIFO lots/ledger, atomic checkout wrapper, per-shop liability, website portal login, guarded products.pricePerMl 20 -> 100 for e-liquids). Run after Muse SQL 26, before/with matching app deploy (POS loyalty sales queue process_checkout_with_loyalty). Safe to run more than once.
