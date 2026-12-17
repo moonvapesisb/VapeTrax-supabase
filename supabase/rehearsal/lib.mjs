@@ -120,6 +120,12 @@ export const RERUN_UNSAFE = new Map([
   // moves legacy bodies private; SQL 23 alone fails removing defaults
   // and would restore PGRST202 for queued expense calls.
   ['20261214210000_muse_expense_accrual_period.sql', 'it would undo Muse SQL 26 expense RPC defaults/private legacy (queued PGRST202 returns)'],
+  // Muse SQL 28 adds contraSettlement to the credits transactionType
+  // CHECK and the finance reference-type CHECK. SQL 18 alone would
+  // drop contraSettlement from credits (contra rows then refused);
+  // SQL 25 alone would drop it from finance reference types.
+  ['20261214120000_muse_credit_waiver.sql', 'it would drop Muse SQL 28 contraSettlement credits transaction type'],
+  ['20261216224500_muse_employee_advances.sql', 'it would drop Muse SQL 28 contraSettlement finance reference type'],
 ]);
 
 /** Every migration in supabase/migrations, in filename (= apply) order. */
