@@ -70,7 +70,8 @@ export function buildCustomerLedger(sales: any[], manualCredits: any[]): Custome
   }
   for (const c of manualCredits || []) {
     const date = c._date instanceof Date ? c._date : new Date(c.createdAt || 0);
-    const taken = c.transactionType === 'taken';
+    const taken = c.transactionType === 'taken'
+      || c.transactionType === 'contraSettlement';
     const waiver = c.transactionType === 'waiver';
     raw.push({
       id: `credit:${c.id}`, date, dayKey: pktDayKey(date),

@@ -130,7 +130,8 @@ export function buildCreditEntries(manualCredits: any[], sales: any[], customerN
     });
   }
   for (const c of manualCredits || []) {
-    const taken = c.transactionType === 'taken';
+    const taken = c.transactionType === 'taken'
+      || c.transactionType === 'contraSettlement';
     const waiver = c.transactionType === 'waiver';
     entries.push({
       id: `credit:${c.id}`,

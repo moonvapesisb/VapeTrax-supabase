@@ -122,7 +122,8 @@ export function computeReceivables(input: ReceivablesInput): {
       if (String(cr.customerId || '') !== String(c.id)) continue;
       const amt = round2(Math.abs(num(cr.amount)));
       if (!amt) continue;
-      const taken = cr.transactionType === 'taken';
+      const taken = cr.transactionType === 'taken'
+        || cr.transactionType === 'contraSettlement';
       const waiver = cr.transactionType === 'waiver';
       if (taken || waiver) received = round2(received + amt);
       else gross = round2(gross + amt);

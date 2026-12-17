@@ -1,4 +1,4 @@
-export type CreditTransactionType = 'given' | 'taken' | 'waiver';
+export type CreditTransactionType = 'given' | 'taken' | 'waiver' | 'contraSettlement';
 
 export function getCreditBalanceDelta(transactionType: CreditTransactionType, amount: number): number {
   const normalizedAmount = Math.abs(Number(amount) || 0);
@@ -16,12 +16,18 @@ export function getCreditTotals(rows: Array<{ transactionType: CreditTransaction
   const totalWaived = rows
     .filter((row) => row.transactionType === 'waiver')
     .reduce((acc, row) => acc + (Number(row.amount) || 0), 0);
+  // Contra settlement (Muse SQL 28): settled against other-shop
+  // payable; reduces balance, never cash received.
+  const totalContra = rows
+    .filter((row) => row.transactionType === 'contraSettlement')
+    .reduce((acc, row) => acc + (Number(row.amount) || 0), 0);
 
   return {
     totalGiven,
     totalTaken,
     totalWaived,
-    netBalance: totalGiven - totalTaken - totalWaived
+    totalContra,
+    netBalance: totalGiven - totalTaken - totalWaived - totalContra
   };
 }
 
