@@ -46,6 +46,7 @@ Naming rule:
 
 | 26 | `20261217020000_muse_expense_rpc_sync_compat.sql` | Expense RPC sync compatibility: queued record/update expense calls omitting accrual args resolve via defaults (fixes PGRST202), legacy implementations private, no ambiguous overloads, deleted edit never recreates | Not run yet |
 | 27 | `20261217030000_muse_moon_points.sql` | Moon Points loyalty: shared customer (mobile/QR/PIN), versioned effective-dated admin settings + audit (refill ml/price, points/ml, category %, point value, threshold, min/max, expiry, shared/per-shop/category switches, grandfathered lots), FIFO points lots + ledger (earn/redeem/expire/reverse/adjust), atomic process_checkout_with_loyalty wrapper (net payable, COGS unchanged, no earn on credit/redeemed/allowance), liability per shop, website loyalty_portal_login (anon, PIN hash, generic error, 5-fail/15-min lockout), guarded refill pricePerMl 20 -> 100 correction | Not run yet |
+| 28 | `20261217233000_muse_contra_settlement.sql` | Contra settlement: customer credit in one shop settled against vendor/person liability in linked shop, no cash/online/Askari movement, inter-shop receivable/payable rise together, matching posted Credit Waiver neutralised/reversed atomically so exactly one clearing and no waiver expense double-count, expected-balance guards, admin edit/reverse/delete/idempotent, component rows guard-locked | Not run yet |
 
 Older migrations in this folder from Oct/Nov 2026 were already in the project before Muse SQL numbering started, so they are not labelled as Muse SQL.
 
