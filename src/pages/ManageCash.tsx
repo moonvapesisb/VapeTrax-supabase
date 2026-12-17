@@ -81,6 +81,7 @@ import {
 } from '../lib/payables';
 import { PayablesPanel } from '../components/payables/PayablesPanel';
 import { CrossShopSettlementSection } from '../components/payables/CrossShopSettlement';
+import { ContraSettlementSection } from '../components/payables/ContraSettlement';
 import { newFinanceId } from '../lib/financeAccounts';
 
 const TX_PAGE_SIZE = 25;
@@ -905,6 +906,11 @@ const ManageCash: React.FC = () => {
 
       {isAdmin && (
         <CrossShopSettlementSection shopId={shopId}
+          onChanged={() => { setPayablesReload(v => v + 1); void syncFinanceFromCloud(shopId); }} />
+      )}
+
+      {isAdmin && (
+        <ContraSettlementSection shopId={shopId}
           onChanged={() => { setPayablesReload(v => v + 1); void syncFinanceFromCloud(shopId); }} />
       )}
 
