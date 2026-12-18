@@ -1091,6 +1091,18 @@ export type Database = {
           toShop: string
           toShopName: string | null
           totalValue?: number | null
+          nettingRepairedAt?: string | null
+          nettingRepairedBy?: string | null
+          nettingRepairCount?: number
+          nettingRepairTotal?: number
+          offsetPayableAccountId?: string | null
+          offsetPayableAccountName?: string | null
+          offsetPayableBalanceAfter?: number | null
+          offsetReceivableAccountId?: string | null
+          offsetReceivableAccountName?: string | null
+          offsetReceivableBalanceAfter?: number | null
+          offsetTotal?: number
+          remainderTotal?: number | null
         }
         Insert: {
           clientMutationId: string
@@ -1118,6 +1130,18 @@ export type Database = {
           toShop: string
           toShopName?: string | null
           totalValue?: number | null
+          nettingRepairedAt?: string | null
+          nettingRepairedBy?: string | null
+          nettingRepairCount?: number
+          nettingRepairTotal?: number
+          offsetPayableAccountId?: string | null
+          offsetPayableAccountName?: string | null
+          offsetPayableBalanceAfter?: number | null
+          offsetReceivableAccountId?: string | null
+          offsetReceivableAccountName?: string | null
+          offsetReceivableBalanceAfter?: number | null
+          offsetTotal?: number
+          remainderTotal?: number | null
         }
         Update: {
           clientMutationId?: string
@@ -1145,6 +1169,18 @@ export type Database = {
           toShop?: string
           toShopName?: string | null
           totalValue?: number | null
+          nettingRepairedAt?: string | null
+          nettingRepairedBy?: string | null
+          nettingRepairCount?: number
+          nettingRepairTotal?: number
+          offsetPayableAccountId?: string | null
+          offsetPayableAccountName?: string | null
+          offsetPayableBalanceAfter?: number | null
+          offsetReceivableAccountId?: string | null
+          offsetReceivableAccountName?: string | null
+          offsetReceivableBalanceAfter?: number | null
+          offsetTotal?: number
+          remainderTotal?: number | null
         }
         Relationships: []
       }
