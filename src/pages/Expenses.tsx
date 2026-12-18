@@ -33,7 +33,8 @@ import {
   recordInventoryExpenseViaLiability, INVENTORY_PURCHASE_CATEGORY,
   type BillItemInput, type VendorRow,
 } from '../lib/bills';
-import { ProductSearchSelect } from '../components/ui/ProductSearchSelect';
+import { PurchaseItemRows } from '../components/expenses/PurchaseItemRows';
+import { toPurchaseItemPayload } from '../lib/purchaseItems';
 import {
   canPayFromFinanceAccount,
   isBankGroupAccount,
@@ -594,6 +595,8 @@ const AddExpenseModal: React.FC<{
         if (!live) return;
         setItems(rows.map(r => ({
           productId: r.productId, units: Number(r.units), unitPrice: Number(r.unitPrice),
+          bottleSizeMl: r.bottleSizeMl != null ? Number(r.bottleSizeMl) : undefined,
+          entryMode: r.entryMode ?? undefined,
         })));
         setItemsLoaded(true);
       })
@@ -664,11 +667,8 @@ const AddExpenseModal: React.FC<{
       }
       setSaving(true);
       try {
-        const itemPayload = items.map((i) => ({
-          productId: i.productId,
-          units: Number(i.units),
-          unitPrice: Number(i.unitPrice),
-        }));
+        const itemPayload = items.map((i) =>
+          toPurchaseItemPayload(i, products.find((pr) => pr.id === i.productId)));
         if (isEditing && expense) {
           await updatePaidInventoryExpense({
             shopId,
@@ -949,55 +949,13 @@ const AddExpenseModal: React.FC<{
           {isInventory ? (
             <div className="space-y-3">
               <p className="text-xs text-slate-500">
-                Items are chosen from existing Products only. For e-liquid, units = sealed bottles.
+                Items are chosen from existing Products only. Flavours: bottles × ml per bottle (15/20/30ml) or direct ml — stock is in ml. Coils/devices: units.
                 {isEditing
                   ? ' Saving reverses the old stock and applies these lines, recalculating weighted-average cost; if the amount or paid-from account changes, the old account is refunded and the new one debited. If the old stock has already been sold or a bottle opened, the edit is blocked and the product is named — nothing changes.'
                   : ' Stock and weighted-average cost update on save, and the paid-from account is debited.'}
               </p>
               {!itemsLoaded && <p className="text-sm text-slate-500">Loading items...</p>}
-              {items.map((item, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-2 items-end">
-                  <div className="col-span-5 space-y-1">
-                    <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Product</label>
-                    <ProductSearchSelect required products={products} value={item.productId}
-                      onChange={(productId) => setItems(items.map((x, i) => i === idx ? { ...x, productId } : x))} />
-                  </div>
-                  <div className="col-span-2 space-y-1">
-                    <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Units</label>
-                    <input
-                      required type="number" min={0} step="any" value={item.units}
-                      onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, units: Number(e.target.value) } : x))}
-                      className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/20"
-                    />
-                  </div>
-                  <div className="col-span-2 space-y-1">
-                    <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Unit Price</label>
-                    <input
-                      required type="number" min={0} step="any" value={item.unitPrice}
-                      onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, unitPrice: Number(e.target.value) } : x))}
-                      className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/20"
-                    />
-                  </div>
-                  <div className="col-span-2 text-sm font-bold text-slate-900 pb-3">
-                    {formatCurrency((Number(item.units) || 0) * (Number(item.unitPrice) || 0))}
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Remove item"
-                    className="col-span-1 pb-3 text-slate-400 hover:text-red-600"
-                    onClick={() => setItems(items.filter((_, i) => i !== idx))}
-                  >
-                    <Trash2 size={18} />
-                  </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                onClick={() => setItems([...items, { productId: '', units: 1, unitPrice: 0 }])}
-                className="text-sm font-bold text-violet-600"
-              >
-                + Add item
-              </button>
+              <PurchaseItemRows products={products} items={items} onChange={setItems} />
               <div className="flex justify-between font-bold text-slate-900 border-t border-slate-100 pt-3">
                 <span>Total</span><span>{formatCurrency(itemsTotal)}</span>
               </div>
