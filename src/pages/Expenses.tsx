@@ -30,9 +30,10 @@ import { BillsPanel, VendorsPanel, useBillsData } from '../components/expenses/B
 import {
   recordPaidInventoryExpense, deleteExpenseOnline, fetchExpenseItems,
   updatePaidInventoryExpense, createExpenseViaLiability,
-  recordInventoryExpenseViaLiability,
+  recordInventoryExpenseViaLiability, INVENTORY_PURCHASE_CATEGORY,
   type BillItemInput, type VendorRow,
 } from '../lib/bills';
+import { ProductSearchSelect } from '../components/ui/ProductSearchSelect';
 import {
   canPayFromFinanceAccount,
   isBankGroupAccount,
@@ -292,9 +293,18 @@ const Expenses: React.FC = () => {
             <Wallet size={24} className="text-white" />
           </div>
           <div className="relative z-10">
-            <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-1">Total Procurement Cost</p>
+            <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-1">Operating Expenses</p>
             <p className="text-3xl font-bold text-white">
-              {formatCurrency(expenses.reduce((acc, e) => acc + (e.amount || 0), 0))}
+              {formatCurrency(expenses
+                .filter(e => !billsData.inventoryExpenseIds.has(e.id)
+                  && e.category !== INVENTORY_PURCHASE_CATEGORY)
+                .reduce((acc, e) => acc + (e.amount || 0), 0))}
+            </p>
+            <p className="text-white/70 text-[11px] font-medium mt-1">
+              Inventory purchases (Inventory account only): {formatCurrency(expenses
+                .filter(e => billsData.inventoryExpenseIds.has(e.id)
+                  || e.category === INVENTORY_PURCHASE_CATEGORY)
+                .reduce((acc, e) => acc + (e.amount || 0), 0))}
             </p>
           </div>
         </div>
@@ -664,7 +674,7 @@ const AddExpenseModal: React.FC<{
             shopId,
             expenseId: expense.id,
             vendorId: formData.vendorId,
-            category: formData.category,
+            category: INVENTORY_PURCHASE_CATEGORY,
             description: formData.description,
             expenseDate: new Date(formData.expenseDate).toISOString(),
             paymentDate: new Date(formData.paymentDate).toISOString(),
@@ -676,7 +686,7 @@ const AddExpenseModal: React.FC<{
           // Local Dexie row mirrors the server result; finance sync
           // refreshes accounts/transactions, onSaved refreshes bills.
           await db.expenses.update(expense.id, {
-            category: formData.category,
+            category: INVENTORY_PURCHASE_CATEGORY,
             description: formData.description.trim() ||
               `Inventory purchase from ${vendors.find(v => v.id === formData.vendorId)?.name ?? 'vendor'}`,
             amount: itemsTotal,
@@ -696,7 +706,7 @@ const AddExpenseModal: React.FC<{
             const source = parseLiabilitySource(formData.accountId, personName);
             if (!source.sourceId) { toast.error('Enter liability person name.'); return; }
             await recordInventoryExpenseViaLiability({
-              shopId, vendorId: formData.vendorId, category: formData.category,
+              shopId, vendorId: formData.vendorId, category: INVENTORY_PURCHASE_CATEGORY,
               description: formData.description,
               expenseDate: new Date(formData.expenseDate).toISOString(),
               paymentDate: new Date(formData.paymentDate).toISOString(),
@@ -708,7 +718,7 @@ const AddExpenseModal: React.FC<{
             await recordPaidInventoryExpense({
               shopId,
               vendorId: formData.vendorId,
-              category: formData.category,
+              category: INVENTORY_PURCHASE_CATEGORY,
               description: formData.description,
               expenseDate: new Date(formData.expenseDate).toISOString(),
               paymentDate: new Date(formData.paymentDate).toISOString(),
@@ -834,9 +844,6 @@ const AddExpenseModal: React.FC<{
                   key={m}
                   onClick={() => {
                     setMode(m);
-                    if (m === 'inventory' && formData.category === 'Miscellaneous') {
-                      setFormData({ ...formData, category: 'Purchase' });
-                    }
                   }}
                   className={cn(
                     'flex-1 px-4 py-2 text-[10px] font-bold uppercase tracking-widest rounded-lg transition-all',
@@ -918,18 +925,26 @@ const AddExpenseModal: React.FC<{
             </select>
           </div>
 
-          <div className="space-y-2">
-            <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Category</label>
-            <select 
-              required
-              value={formData.category}
-              onChange={(e) => setFormData({...formData, category: e.target.value})}
-              className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/20 transition-all"
-            >
-              {(categories.includes(formData.category) ? categories : [formData.category, ...categories])
-                .map(cat => <option key={cat} value={cat}>{cat}</option>)}
-            </select>
-          </div>
+          {isInventory ? (
+            <p className="text-xs font-medium text-teal-700 bg-teal-50 border border-teal-100 rounded-xl px-3 py-2">
+              Inventory purchase: the amount posts to the Inventory account only
+              (stock asset against the paid-from account/liability). No expense
+              category is hit and it does not enter P&amp;L expense.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Category</label>
+              <select
+                required
+                value={formData.category}
+                onChange={(e) => setFormData({...formData, category: e.target.value})}
+                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/20 transition-all"
+              >
+                {(categories.includes(formData.category) ? categories : [formData.category, ...categories])
+                  .map(cat => <option key={cat} value={cat}>{cat}</option>)}
+              </select>
+            </div>
+          )}
 
           {isInventory ? (
             <div className="space-y-3">
@@ -944,15 +959,8 @@ const AddExpenseModal: React.FC<{
                 <div key={idx} className="grid grid-cols-12 gap-2 items-end">
                   <div className="col-span-5 space-y-1">
                     <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Product</label>
-                    <select
-                      required
-                      value={item.productId}
-                      onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, productId: e.target.value } : x))}
-                      className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/20"
-                    >
-                      <option value="">Select product</option>
-                      {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                    </select>
+                    <ProductSearchSelect required products={products} value={item.productId}
+                      onChange={(productId) => setItems(items.map((x, i) => i === idx ? { ...x, productId } : x))} />
                   </div>
                   <div className="col-span-2 space-y-1">
                     <label className="text-xs font-bold text-slate-400 uppercase tracking-widest ml-1">Units</label>

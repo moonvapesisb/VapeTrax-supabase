@@ -19,6 +19,7 @@ import { previewAllowanceEntry, allowanceDashboardSummary } from '../lib/allowan
 import EmployeeCodeEntry from '../components/credits/EmployeeCodeEntry';
 import AllowanceSummaryCards from '../components/credits/AllowanceSummaryCards';
 import { EmployeeAdvancesAdmin } from '../components/credits/EmployeeAdvances';
+import { ProductSearchSelect } from '../components/ui/ProductSearchSelect';
 
 const inputCls = 'bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 w-full';
 const labelCls = 'text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-1';
@@ -53,7 +54,6 @@ const EmployeeAllowance: React.FC = () => {
   const [entrySearch, setEntrySearch] = useState('');
   const [entryEmployee, setEntryEmployee] = useState('');
   const [usageForm, setUsageForm] = useState<UsageForm | null>(null);
-  const [productSearch, setProductSearch] = useState('');
 
   const load = useCallback(async () => {
     // Privacy: cashier page fetches NO profiles/usage/sales/customers.
@@ -129,11 +129,9 @@ const EmployeeAllowance: React.FC = () => {
   const visibleProducts = products.filter(pr =>
     usageForm && (usageForm.kind === 'ml'
       ? pr.category === 'e-liquid'
-      : ['coil', 'coils'].includes(pr.category || '')) &&
-    pr.name.toLowerCase().includes(productSearch.toLowerCase()));
+      : ['coil', 'coils'].includes(pr.category || '')));
 
   const openManual = (allowanceId = '') => {
-    setProductSearch('');
     setUsageForm({
       allowanceId: allowanceId || profiles[0]?.id || '',
       usageDate: pktDayKey(new Date()), kind: 'ml', quantity: 5, productId: '', note: '',
@@ -143,7 +141,6 @@ const EmployeeAllowance: React.FC = () => {
   const editManual = (usageId: string) => {
     const u = manualUsage.find(x => x.id === usageId);
     if (!u) return;
-    setProductSearch('');
     setUsageForm({
       id: u.id, allowanceId: u.allowanceId, usageDate: u.usageDate,
       kind: u.kind, quantity: u.quantity, productId: u.productId || '', note: u.note || '',
@@ -365,24 +362,21 @@ const EmployeeAllowance: React.FC = () => {
                     onChange={e => setUsageForm({ ...usageForm, quantity: Number(e.target.value) })} /></div>
                 <div className="col-span-2"><label className={labelCls}>
                   {usageForm.kind === 'ml' ? 'Flavour (stock deducted, no sale)' : 'Coil (stock deducted, no sale)'}</label>
-                  <input className={inputCls} value={productSearch} placeholder="Search product…"
-                    onChange={e => setProductSearch(e.target.value)} />
-                  <select className={cn(inputCls, 'mt-2')} value={usageForm.productId}
-                    onChange={e => setUsageForm({ ...usageForm, productId: e.target.value })}>
-                    <option value="">Select {usageForm.kind === 'ml' ? 'flavour' : 'coil'}…</option>
-                    {visibleProducts.map(pr => (
-                      <option key={pr.id} value={pr.id}>
-                        {pr.name} · stock {pr.stockQuantity ?? 0}{usageForm.kind === 'ml' ? 'ml' : ' pc'}
-                        {usageForm.kind === 'coil'
-                          ? profiles.find(p => p.id === usageForm.allowanceId)?.overuseChargeMode === 'custom'
-                            ? ` · over-coil ${profiles.find(p => p.id === usageForm.allowanceId)?.customOverCoilAmount == null ? 'sale price' : `custom ${formatCurrency(profiles.find(p => p.id === usageForm.allowanceId)?.customOverCoilAmount ?? 0)}/coil`} · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}`
+                  <ProductSearchSelect products={visibleProducts} value={usageForm.productId}
+                    placeholder={`Search ${usageForm.kind === 'ml' ? 'flavour' : 'coil'}…`}
+                    onChange={productId => setUsageForm({ ...usageForm, productId })}
+                    detail={pr0 => {
+                      const pr = pr0 as typeof visibleProducts[number];
+                      const profile = profiles.find(p => p.id === usageForm.allowanceId);
+                      return `stock ${pr.stockQuantity ?? 0}${usageForm.kind === 'ml' ? 'ml' : ' pc'}`
+                        + (usageForm.kind === 'coil'
+                          ? profile?.overuseChargeMode === 'custom'
+                            ? ` · over-coil ${profile?.customOverCoilAmount == null ? 'sale price' : `custom ${formatCurrency(profile?.customOverCoilAmount ?? 0)}/coil`} · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}`
                             : ` · selling price ${formatCurrency(Number(pr.sellingPrice || 0))} · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}`
-                          : profiles.find(p => p.id === usageForm.allowanceId)?.overuseChargeMode === 'custom'
-                            ? ` · custom over-ml ${formatCurrency(profiles.find(p => p.id === usageForm.allowanceId)?.customOverMlRate ?? 0)}/ml`
-                            : ` · refill sale price ${formatCurrency(Number(pr.pricePerMl) > 0 ? Number(pr.pricePerMl) : 100)}/ml`}
-                      </option>
-                    ))}
-                  </select></div>
+                          : profile?.overuseChargeMode === 'custom'
+                            ? ` · custom over-ml ${formatCurrency(profile?.customOverMlRate ?? 0)}/ml`
+                            : ` · refill sale price ${formatCurrency(Number(pr.pricePerMl) > 0 ? Number(pr.pricePerMl) : 100)}/ml`);
+                    }} /></div>
                 <div className="col-span-2"><label className={labelCls}>Note</label>
                   <input className={inputCls} value={usageForm.note}
                     onChange={e => setUsageForm({ ...usageForm, note: e.target.value })} /></div>
