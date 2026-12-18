@@ -22,6 +22,8 @@ import {
 } from '../../lib/expensePeriod';
 import { isBankGroupAccount } from '../../lib/financeAccounts';
 import { LiabilitySourceOptions, parseLiabilitySource, useLiabilitySources } from '../payables/LiabilitySourceSelect';
+import { ProductSearchSelect } from '../ui/ProductSearchSelect';
+import { INVENTORY_PURCHASE_CATEGORY } from '../../lib/bills';
 
 const inputCls = 'w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/20';
 const labelCls = 'text-xs font-bold text-slate-400 uppercase tracking-widest ml-1';
@@ -527,7 +529,9 @@ const CreateBillModal: React.FC<{
     setSaving(true);
     try {
       await createBill({
-        shopId, vendorId, kind, category, description,
+        shopId, vendorId, kind,
+        category: kind === 'inventory' ? INVENTORY_PURCHASE_CATEGORY : category,
+        description,
         amount: kind === 'expense' ? Number(amount) : undefined,
         dueDate: dueDate || null,
         expenseDate,
@@ -558,21 +562,35 @@ const CreateBillModal: React.FC<{
             <option value="">Select vendor</option>
             {vendors.filter(v => v.isActive).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
           </select></div>
-        <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-2"><label className={labelCls}>Category</label>
-            <select value={category} onChange={e => setCategory(e.target.value)} className={inputCls}>
-              {categories.map(c => <option key={c} value={c}>{c}</option>)}
-            </select></div>
-          <div className="space-y-2"><label className={labelCls}>Due Date (payment)</label>
-            <input type="date" value={dueDate} onChange={e => { setDueDate(e.target.value); applyExpenseMonth(expenseMonth, e.target.value); }} className={inputCls} /></div>
-        </div>
-        <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-2"><label className={labelCls}>Expense belongs to</label>
-            <input type="month" value={expenseMonth} onChange={e => applyExpenseMonth(e.target.value, dueDate)} className={inputCls} /></div>
-          <div className="space-y-2"><label className={labelCls}>Accrues / expense date</label>
-            <input type="date" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} className={inputCls} /></div>
-        </div>
-        <p className="text-xs text-slate-500">P&amp;L uses the expense month/accrual date; cashflow and payable due use the due date. Example: November salary due 10 Dec accrues 30 Nov.</p>
+        {kind === 'inventory' ? (
+          <>
+            <div className="space-y-2"><label className={labelCls}>Due Date (payment)</label>
+              <input type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} className={inputCls} /></div>
+            <p className="text-xs font-medium text-teal-700 bg-teal-50 border border-teal-100 rounded-xl px-3 py-2">
+              Inventory purchase: the amount posts to the Inventory account only
+              (stock asset against vendor payable). No expense category is hit
+              and it does not enter P&amp;L expense.
+            </p>
+          </>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2"><label className={labelCls}>Category</label>
+                <select value={category} onChange={e => setCategory(e.target.value)} className={inputCls}>
+                  {categories.map(c => <option key={c} value={c}>{c}</option>)}
+                </select></div>
+              <div className="space-y-2"><label className={labelCls}>Due Date (payment)</label>
+                <input type="date" value={dueDate} onChange={e => { setDueDate(e.target.value); applyExpenseMonth(expenseMonth, e.target.value); }} className={inputCls} /></div>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2"><label className={labelCls}>Expense belongs to</label>
+                <input type="month" value={expenseMonth} onChange={e => applyExpenseMonth(e.target.value, dueDate)} className={inputCls} /></div>
+              <div className="space-y-2"><label className={labelCls}>Accrues / expense date</label>
+                <input type="date" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} className={inputCls} /></div>
+            </div>
+            <p className="text-xs text-slate-500">P&amp;L uses the expense month/accrual date; cashflow and payable due use the due date. Example: November salary due 10 Dec accrues 30 Nov.</p>
+          </>
+        )}
         <div className="space-y-2"><label className={labelCls}>Description</label>
           <input value={description} onChange={e => setDescription(e.target.value)} className={inputCls} /></div>
         {kind === 'expense' ? (
@@ -585,11 +603,8 @@ const CreateBillModal: React.FC<{
             {items.map((item, idx) => (
               <div key={idx} className="grid grid-cols-12 gap-2 items-end">
                 <div className="col-span-5 space-y-1"><label className={labelCls}>Product</label>
-                  <select required value={item.productId} className={inputCls}
-                    onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, productId: e.target.value } : x))}>
-                    <option value="">Select product</option>
-                    {products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  </select></div>
+                  <ProductSearchSelect required products={products} value={item.productId}
+                    onChange={productId => setItems(items.map((x, i) => i === idx ? { ...x, productId } : x))} /></div>
                 <div className="col-span-2 space-y-1"><label className={labelCls}>Units</label>
                   <input required type="number" min={0} step="any" value={item.units} className={inputCls}
                     onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, units: Number(e.target.value) } : x))} /></div>
@@ -677,7 +692,8 @@ const EditBillModal: React.FC<{
     setSaving(true);
     try {
       await updateBill({
-        shopId, billId: bill.id, vendorId, category, description,
+        shopId, billId: bill.id, vendorId,
+        category: isInventory ? INVENTORY_PURCHASE_CATEGORY : category, description,
         amount: isInventory ? undefined : Number(amount),
         // Unchanged date: send the original timestamp so the time
         // of day (and daily-report day) does not shift.
@@ -708,14 +724,25 @@ const EditBillModal: React.FC<{
               cannot be changed. Reverse the payment first if the vendor is wrong.
             </p>
           )}</div>
-        <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-2"><label className={labelCls}>Category</label>
-            <select value={category} onChange={e => setCategory(e.target.value)} className={inputCls}>
-              {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
-            </select></div>
-          <div className="space-y-2"><label className={labelCls}>Bill Date</label>
-            <input type="date" value={billDate} onChange={e => setBillDate(e.target.value)} className={inputCls} /></div>
-        </div>
+        {isInventory ? (
+          <>
+            <div className="space-y-2"><label className={labelCls}>Bill Date</label>
+              <input type="date" value={billDate} onChange={e => setBillDate(e.target.value)} className={inputCls} /></div>
+            <p className="text-xs font-medium text-teal-700 bg-teal-50 border border-teal-100 rounded-xl px-3 py-2">
+              Inventory purchase: posts to the Inventory account only — no
+              expense category is hit.
+            </p>
+          </>
+        ) : (
+          <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-2"><label className={labelCls}>Category</label>
+              <select value={category} onChange={e => setCategory(e.target.value)} className={inputCls}>
+                {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
+              </select></div>
+            <div className="space-y-2"><label className={labelCls}>Bill Date</label>
+              <input type="date" value={billDate} onChange={e => setBillDate(e.target.value)} className={inputCls} /></div>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-2"><label className={labelCls}>Due Date (payment)</label>
             <input type="date" value={dueDate} onChange={e => { setDueDate(e.target.value); applyExpenseMonth(expenseMonth, e.target.value); }} className={inputCls} /></div>
@@ -725,13 +752,17 @@ const EditBillModal: React.FC<{
                 onChange={e => setAmount(e.target.value)} className={inputCls} /></div>
           )}
         </div>
-        <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-2"><label className={labelCls}>Expense belongs to</label>
-            <input type="month" value={expenseMonth} onChange={e => applyExpenseMonth(e.target.value, dueDate)} className={inputCls} /></div>
-          <div className="space-y-2"><label className={labelCls}>Accrues / expense date</label>
-            <input type="date" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} className={inputCls} /></div>
-        </div>
-        <p className="text-xs text-slate-500">Changing only the expense month/accrual date moves the P&amp;L period; it does not change payments, cash or account balances.</p>
+        {!isInventory && (
+          <>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2"><label className={labelCls}>Expense belongs to</label>
+                <input type="month" value={expenseMonth} onChange={e => applyExpenseMonth(e.target.value, dueDate)} className={inputCls} /></div>
+              <div className="space-y-2"><label className={labelCls}>Accrues / expense date</label>
+                <input type="date" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} className={inputCls} /></div>
+            </div>
+            <p className="text-xs text-slate-500">Changing only the expense month/accrual date moves the P&amp;L period; it does not change payments, cash or account balances.</p>
+          </>
+        )}
         <div className="space-y-2"><label className={labelCls}>Description</label>
           <input value={description} onChange={e => setDescription(e.target.value)} className={inputCls} /></div>
         {isInventory && (
@@ -746,11 +777,8 @@ const EditBillModal: React.FC<{
             {items.map((item, idx) => (
               <div key={idx} className="grid grid-cols-12 gap-2 items-end">
                 <div className="col-span-5 space-y-1"><label className={labelCls}>Product</label>
-                  <select required value={item.productId} className={inputCls}
-                    onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, productId: e.target.value } : x))}>
-                    <option value="">Select product</option>
-                    {products.map(prod => <option key={prod.id} value={prod.id}>{prod.name}</option>)}
-                  </select></div>
+                  <ProductSearchSelect required products={products} value={item.productId}
+                    onChange={productId => setItems(items.map((x, i) => i === idx ? { ...x, productId } : x))} /></div>
                 <div className="col-span-2 space-y-1"><label className={labelCls}>Units</label>
                   <input required type="number" min={0} step="any" value={item.units} className={inputCls}
                     onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, units: Number(e.target.value) } : x))} /></div>
