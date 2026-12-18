@@ -107,6 +107,11 @@ export const updateVendor = (p: { id: string; shopId: string; name: string; phon
     p_is_active: p.isActive ?? true,
   });
 
+/** Inventory purchases post to the Inventory account only. The stored
+ * category is always this label — never an operating expense category —
+ * so no category total, P&L line or average-expense figure is hit. */
+export const INVENTORY_PURCHASE_CATEGORY = 'Inventory Purchase';
+
 export interface BillItemInput { productId: string; units: number; unitPrice: number }
 
 export const createBill = (p: {
@@ -117,7 +122,9 @@ export const createBill = (p: {
   servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('create_bill', {
   p_bill_id: newBillId(), p_shop_id: p.shopId, p_vendor_id: p.vendorId,
-  p_kind: p.kind, p_category: p.category, p_description: p.description,
+  p_kind: p.kind,
+  p_category: p.kind === 'inventory' ? INVENTORY_PURCHASE_CATEGORY : p.category,
+  p_description: p.description,
   p_amount: p.kind === 'expense' ? p.amount ?? null : null,
   p_bill_date: p.billDate ?? null, p_due_date: p.dueDate ?? null,
   p_items: p.kind === 'inventory' ? p.items ?? [] : null,
@@ -140,7 +147,7 @@ export const recordPaidInventoryExpense = (p: {
   servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('record_paid_inventory_expense', {
   p_expense_id: newBillId(), p_tx_id: newBillId(), p_shop_id: p.shopId,
-  p_vendor_id: p.vendorId, p_category: p.category,
+  p_vendor_id: p.vendorId, p_category: INVENTORY_PURCHASE_CATEGORY,
   p_description: p.description, p_expense_date: p.expenseDate ?? null,
   p_account_id: p.accountId, p_items: p.items,
   p_payment_date: p.paymentDate ?? null,
@@ -259,7 +266,8 @@ export const updateBill = (p: {
   servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('update_bill', {
   p_bill_id: p.billId, p_shop_id: p.shopId, p_vendor_id: p.vendorId,
-  p_category: p.category, p_description: p.description,
+  p_category: p.items ? INVENTORY_PURCHASE_CATEGORY : p.category,
+  p_description: p.description,
   p_amount: p.amount ?? null, p_bill_date: p.billDate ?? null,
   p_due_date: p.dueDate ?? null, p_items: p.items ?? null,
   p_edit_id: newBillId(),
@@ -299,7 +307,7 @@ export const updatePaidInventoryExpense = (p: {
   servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('update_paid_inventory_expense', {
   p_expense_id: p.expenseId, p_shop_id: p.shopId, p_vendor_id: p.vendorId,
-  p_category: p.category, p_description: p.description,
+  p_category: INVENTORY_PURCHASE_CATEGORY, p_description: p.description,
   p_expense_date: p.expenseDate ?? null, p_account_id: p.accountId,
   p_items: p.items, p_edit_id: newBillId(),
   p_payment_date: p.paymentDate ?? null,
@@ -352,7 +360,7 @@ export const recordInventoryExpenseViaLiability = (p: {
   servicePeriodStart?: string | null; servicePeriodEnd?: string | null;
 }) => rpc('record_inventory_expense_via_liability', {
   p_expense_id: newBillId(), p_shop_id: p.shopId, p_vendor_id: p.vendorId,
-  p_category: p.category, p_description: p.description,
+  p_category: INVENTORY_PURCHASE_CATEGORY, p_description: p.description,
   p_expense_date: p.expenseDate ?? null, p_items: p.items,
   p_source_type: p.source.sourceType, p_source_id: p.source.sourceId,
   p_source_label: p.source.sourceLabel || null,
