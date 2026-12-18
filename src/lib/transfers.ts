@@ -44,6 +44,19 @@ export interface PreviewLine {
   problem?: string | null;
 }
 
+export interface TransferNetting {
+  offsetTotal?: number;
+  remainderTotal?: number;
+  offsetReceivableAccountName?: string | null;
+  offsetReceivableBalance?: number | null;
+  offsetReceivableBalanceAfter?: number | null;
+  offsetPayableAccountName?: string | null;
+  offsetPayableOwed?: number | null;
+  offsetPayableOwedAfter?: number | null;
+  remainderReceivableAccountName?: string | null;
+  remainderPayableAccountName?: string | null;
+}
+
 export interface TransferPreview {
   toShopId: string;
   toShopName: string;
@@ -54,6 +67,9 @@ export interface TransferPreview {
   postedTotal?: number;
   roundingDifference?: number;
   missingLastPurchasePrice?: string[];
+  offsetTotal?: number;
+  remainderTotal?: number;
+  netting?: TransferNetting;
   lines: PreviewLine[];
 }
 
@@ -99,7 +115,24 @@ export interface TransferResult {
   payableAccountName?: string | null;
           receivableBalanceAfter?: number | null;
           payableBalanceAfter?: number | null;
+  offsetTotal?: number | null;
+  remainderTotal?: number | null;
+  offsetReceivableAccountName?: string | null;
+  offsetPayableAccountName?: string | null;
   lines: TransferLine[];
+}
+
+export interface NettingRepairResult {
+  status: 'netted' | 'duplicate' | 'nothing_to_net';
+  transferId: string;
+  nettedNow?: number;
+  nettedTotal?: number;
+  remainderTotal?: number;
+  message?: string;
+  offsetReceivableAccountName?: string;
+  offsetReceivableBalanceAfter?: number;
+  offsetPayableAccountName?: string;
+  offsetPayableOwedAfter?: number;
 }
 
 export interface StockTransfer {
@@ -127,6 +160,11 @@ export interface StockTransfer {
   reversedAt?: string | null;
   reversedByName?: string | null;
   reversalReason?: string | null;
+  offsetTotal?: number | null;
+  remainderTotal?: number | null;
+  offsetReceivableAccountName?: string | null;
+  offsetPayableAccountName?: string | null;
+  nettingRepairedAt?: string | null;
 }
 
 export interface StockTransferItem {
@@ -339,6 +377,17 @@ export const reverseStockTransfer = async (transferId: string, reason?: string):
     p_reason: reason?.trim() || null,
   }, TRANSFER_TIMEOUT_MS);
   if (!res || !res.transferId || (res.status !== 'reversed' && res.status !== 'duplicate')) {
+    throw new TransferError('The server answer could not be read. Check History before trying again.', undefined, true);
+  }
+  return res;
+};
+
+/** Admin of either shop. Nets a gross-posted transfer against the opposite inter-shop balance. */
+export const repairTransferNetting = async (transferId: string): Promise<NettingRepairResult> => {
+  const res = await callRpc<NettingRepairResult>('repair_stock_transfer_netting', {
+    p_transfer_id: transferId,
+  }, TRANSFER_TIMEOUT_MS);
+  if (!res || !res.transferId) {
     throw new TransferError('The server answer could not be read. Check History before trying again.', undefined, true);
   }
   return res;
