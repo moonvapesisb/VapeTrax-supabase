@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ProductSearchSelect } from '../ui/ProductSearchSelect';
 import { Download, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
@@ -549,13 +550,11 @@ export const CustomerLedger: React.FC<{ shopId: string | null; isAdmin: boolean 
               <input type="number" className={inputCls} value={editingUsage.quantity ?? 1}
                 onChange={e => setEditingUsage({ ...editingUsage, quantity: Number(e.target.value) })} /></div>
             <div className="col-span-2"><label className={labelCls}>Product (stock deducted, no sale; payable auto: Talha coil Rs 500 / overuse at price)</label>
-              <select className={cn(inputCls, 'w-full')} value={editingUsage.productId || ''}
-                onChange={e => setEditingUsage({ ...editingUsage, productId: e.target.value })}>
-                <option value="">Select product…</option>
-                {products.filter(pr => (editingUsage.kind || 'coil') === 'ml'
-                  ? pr.category === 'e-liquid' : ['coil','coils'].includes(pr.category || ''))
-                  .map(pr => <option key={pr.id} value={pr.id}>{pr.name} · stock {pr.stockQuantity ?? 0}</option>)}
-              </select></div>
+              <ProductSearchSelect
+                products={products.filter(pr => (editingUsage.kind || 'coil') === 'ml'
+                  ? pr.category === 'e-liquid' : ['coil','coils'].includes(pr.category || ''))}
+                value={editingUsage.productId || ''}
+                onChange={productId => setEditingUsage({ ...editingUsage, productId })} /></div>
             <div className="col-span-2"><label className={labelCls}>Note</label>
               <input className={cn(inputCls, 'w-full')} value={editingUsage.note || ''}
                 onChange={e => setEditingUsage({ ...editingUsage, note: e.target.value })} /></div>
