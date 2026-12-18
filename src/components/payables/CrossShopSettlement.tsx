@@ -3,6 +3,7 @@ import { ArrowLeftRight, Edit2, RotateCcw, Trash2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { formatCurrency } from '../../lib/utils';
 import { friendlyError } from '../../lib/errors';
+import { ConfirmActionModal } from '../ui/ConfirmActionModal';
 import {
   createCrossShopSettlement, deleteCrossShopSettlement,
   fetchCrossShopSettlementOptions, reverseCrossShopSettlement,
@@ -23,6 +24,9 @@ export const CrossShopSettlementSection: React.FC<{
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<CrossShopSettlement | null>(null);
   const [creating, setCreating] = useState(false);
+  const [pending, setPending] = useState<
+    { kind: 'delete' | 'reverse'; s: CrossShopSettlement } | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
     fetchCrossShopSettlementOptions(shopId)
@@ -99,32 +103,12 @@ export const CrossShopSettlementSection: React.FC<{
                         <Edit2 size={12} className="inline mr-1" />Edit
                       </button>
                       <button className="px-2 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 mr-1"
-                        onClick={async () => {
-                          const reason = window.prompt(
-                            'Reason for reversing this settlement? Both shops will be restored.') || '';
-                          try {
-                            await reverseCrossShopSettlement(s.id, shopId, reason);
-                            toast.success('Settlement reversed in both shops');
-                            changed();
-                          } catch (e) {
-                            toast.error(friendlyError(e, 'Could not reverse settlement.'));
-                          }
-                        }}>
+                        onClick={() => setPending({ kind: 'reverse', s })}>
                         <RotateCcw size={12} className="inline mr-1" />Reverse
                       </button>
                     </>)}
                     <button className="px-2 py-1 rounded-lg text-xs font-bold bg-rose-50 text-rose-700"
-                      onClick={async () => {
-                        if (!window.confirm(
-                          'Delete this settlement? Posted amounts will be reversed in both shops first.')) return;
-                        try {
-                          await deleteCrossShopSettlement(s.id, shopId, 'deleted from Manage Cash');
-                          toast.success('Settlement deleted');
-                          changed();
-                        } catch (e) {
-                          toast.error(friendlyError(e, 'Could not delete settlement.'));
-                        }
-                      }}>
+                      onClick={() => setPending({ kind: 'delete', s })}>
                       <Trash2 size={12} className="inline mr-1" />Delete
                     </button>
                   </>) : (
@@ -143,6 +127,41 @@ export const CrossShopSettlementSection: React.FC<{
           </tbody>
         </table>
       </div></div>
+      {pending && (
+        <ConfirmActionModal
+          title={pending.kind === 'delete'
+            ? 'Delete this settlement?' : 'Reverse this settlement?'}
+          lines={[pending.kind === 'delete'
+            ? 'Posted amounts will be reversed in both shops first.'
+            : 'Both shops will be restored to before this settlement.',
+            `${pending.s.beneficiaryLabel || 'Beneficiary'} · ${formatCurrency(pending.s.amount)}`]}
+          confirmLabel={pending.kind === 'delete' ? 'Delete' : 'Reverse'}
+          danger={pending.kind === 'delete'}
+          reasonLabel={pending.kind === 'reverse'
+            ? 'Reason for reversing this settlement?' : undefined}
+          busy={busy}
+          onCancel={() => setPending(null)}
+          onConfirm={async reason => {
+            setBusy(true);
+            try {
+              if (pending.kind === 'delete') {
+                await deleteCrossShopSettlement(
+                  pending.s.id, shopId, 'deleted from Manage Cash');
+                toast.success('Settlement deleted');
+              } else {
+                await reverseCrossShopSettlement(pending.s.id, shopId, reason);
+                toast.success('Settlement reversed in both shops');
+              }
+              setPending(null);
+              changed();
+            } catch (e) {
+              toast.error(friendlyError(e, pending.kind === 'delete'
+                ? 'Could not delete settlement.'
+                : 'Could not reverse settlement.'));
+            } finally { setBusy(false); }
+          }}
+        />
+      )}
       {(creating || editing) && options && (
         <SettlementModal
           shopId={shopId}
@@ -185,6 +204,7 @@ const SettlementModal: React.FC<{
   const [reference, setReference] = useState(editing?.reference || '');
   const [note, setNote] = useState(editing?.note || '');
   const [saving, setSaving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   const maxAmount = useMemo(() => settlementMaxAmount({
     source, otherShop, beneficiary, editing,
@@ -213,6 +233,11 @@ const SettlementModal: React.FC<{
       toast.error(`Amount is more than settleable ${formatCurrency(maxAmount)}.`);
       return;
     }
+    setConfirming(true);
+  };
+
+  const doSubmit = async () => {
+    if (!otherShop || !beneficiary || !sourceId) return;
     setSaving(true);
     try {
       if (editing) {
@@ -227,6 +252,7 @@ const SettlementModal: React.FC<{
         });
       }
       toast.success('Cross-shop settlement recorded in both shops');
+      setConfirming(false);
       onSaved(); onClose();
     } catch (e) {
       toast.error(friendlyError(e, 'Could not record settlement.'));
@@ -328,6 +354,21 @@ const SettlementModal: React.FC<{
           </button>
         </div>
       </div>
+      {confirming && beneficiary && source && (
+        <ConfirmActionModal
+          title={`Post cross-shop settlement of ${formatCurrency(amt)}?`}
+          lines={[
+            `${source.name} ${formatCurrency(sourceBefore)} → ${formatCurrency(sourceBefore - amt)}`,
+            `${beneficiary.label} ${formatCurrency(benBefore)} → ${formatCurrency(benBefore - amt)} owed`,
+            `Inter-shop ${formatCurrency(interBefore)} → ${formatCurrency(interBefore - amt)} both sides`,
+            'No cash/online movement in the other shop.',
+          ]}
+          confirmLabel="Confirm — post settlement"
+          busy={saving}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => void doSubmit()}
+        />
+      )}
     </div>
   );
 };
