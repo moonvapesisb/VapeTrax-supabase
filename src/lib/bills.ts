@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import type { ExpensePeriodOffset } from './expensePeriod';
+import type { PurchaseItemInput } from './purchaseItems';
 
 // Bills & Vendors data layer. Direct Supabase reads (RLS: shop members)
 // and RPC writes (SECURITY DEFINER). Online only for now — unlike paid
@@ -37,6 +38,11 @@ export interface RecurringBillRow {
 export interface BillItemRow {
   id: string; shopId: string; productId: string; productName: string;
   units: number; unitPrice: number; lineTotal: number;
+  /** Flavour purchase: ml per bottle bought (null for coils/devices/legacy). */
+  bottleSizeMl?: number | null;
+  entryMode?: 'bottles' | 'ml' | null;
+  /** Stock added by the line: ml for flavours, pieces otherwise. */
+  stockQuantityAdded?: number | null;
 }
 export interface VendorExpenseRow {
   id: string; shopId: string; vendorId: string | null; category: string | null;
@@ -112,7 +118,8 @@ export const updateVendor = (p: { id: string; shopId: string; name: string; phon
  * so no category total, P&L line or average-expense figure is hit. */
 export const INVENTORY_PURCHASE_CATEGORY = 'Inventory Purchase';
 
-export interface BillItemInput { productId: string; units: number; unitPrice: number }
+/** Flavour lines carry bottleSizeMl/entryMode (see purchaseItems). */
+export type BillItemInput = PurchaseItemInput;
 
 export const createBill = (p: {
   shopId: string; vendorId: string; kind: 'expense' | 'inventory';
