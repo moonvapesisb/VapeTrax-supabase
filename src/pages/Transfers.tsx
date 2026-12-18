@@ -37,6 +37,7 @@ import {
   newClientMutationId,
   previewTransfer,
   reverseStockTransfer,
+  repairTransferNetting,
   transferBottleMl,
   transferDefinitelyNotSaved,
   transferStock,
@@ -49,6 +50,7 @@ import {
   type TransferPreview,
 } from '../lib/transfers';
 import { cn, formatCurrency } from '../lib/utils';
+import { ConfirmActionModal } from '../components/ui/ConfirmActionModal';
 import { transferLineValue, transferTotals } from '../lib/transferValue';
 
 const OFFLINE_MESSAGE = 'Transfers need internet';
@@ -364,6 +366,7 @@ const LinkedShopsSection: React.FC<{
     }
   };
 
+
   return (
     <section className={sectionCard}>
       <div className="flex items-center justify-between gap-4">
@@ -535,6 +538,7 @@ const NewTransferSection: React.FC<{
   const mutationId = useRef<string | null>(saved?.mutationId || null);
   const [uncertain, setUncertain] = useState(!!saved);
   const [sendAnyway, setSendAnyway] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   // Bumped whenever the draft changes: a preview answer for an older draft is dropped.
   const previewSeq = useRef(0);
 
@@ -777,7 +781,13 @@ const NewTransferSection: React.FC<{
         res.transferId,
         res.status === 'duplicate'
           ? 'This transfer was already saved earlier. Nothing was sent twice.'
-          : `Sent ${res.lines.length} product(s) to ${res.toShopName || toShopName}. ${res.receivableAccountName || 'Receivable'} +${rupees(res.postedTotal)}; ${res.payableAccountName || 'Payable'} +${rupees(res.postedTotal)} owed.`,
+          : `Sent ${res.lines.length} product(s) to ${res.toShopName || toShopName}.`
+            + (Number(res.offsetTotal || 0) > 0
+              ? ` ${rupees(res.offsetTotal)} netted against inter-shop balance (${res.offsetReceivableAccountName || 'receivable'} / ${res.offsetPayableAccountName || 'payable'} reduced).`
+              : '')
+            + (Number(res.remainderTotal ?? res.postedTotal ?? 0) > 0
+              ? ` ${res.receivableAccountName || 'Receivable'} +${rupees(res.remainderTotal ?? res.postedTotal)}; ${res.payableAccountName || 'Payable'} +${rupees(res.remainderTotal ?? res.postedTotal)} owed.`
+              : ''),
         ids,
         liquidIds,
       );
@@ -809,8 +819,7 @@ const NewTransferSection: React.FC<{
     }
     const outcome = await settleFromServer(true);
     if (outcome !== 'not_found') return; // saved (settled), or the check failed
-    if (!window.confirm('This transfer is not on the server, so it was not sent. Discard it?')) return;
-    resetDraft();
+    setConfirmDiscard(true);
   };
 
   const matchText = (l: PreviewLine): string => {
@@ -839,6 +848,15 @@ const NewTransferSection: React.FC<{
             {settling ? 'Checking...' : 'Discard this draft'}
           </button>
         </div>
+      )}
+
+      {confirmDiscard && (
+        <ConfirmActionModal
+          title="Discard this draft?"
+          lines={['This transfer is not on the server, so it was not sent.']}
+          confirmLabel="Discard draft" danger
+          onCancel={() => setConfirmDiscard(false)}
+          onConfirm={() => { setConfirmDiscard(false); resetDraft(); }} />
       )}
 
       {unsynced > 0 && !uncertain && (
@@ -998,8 +1016,14 @@ const NewTransferSection: React.FC<{
           <p className="text-sm font-bold text-slate-800">At {preview.toShopName}</p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
             <div className="rounded-xl bg-white/70 p-3"><span className="block text-xs text-slate-500">Transfer value (last purchase price)</span><strong>{formatCurrency(preview.totalValue ?? transferTotals(preview.lines).totalValue)}</strong><span className="block text-xs text-slate-500">Posted {rupees(preview.postedTotal ?? transferTotals(preview.lines).postedTotal)}{preview.roundingDifference ? ` · rounding ${formatCurrency(preview.roundingDifference)}` : ''}</span></div>
-            <div className="rounded-xl bg-white/70 p-3"><span className="block text-xs text-slate-500">This shop receivable</span><strong>{preview.receivableAccountName || 'Receivable'} +{rupees(preview.postedTotal)}</strong></div>
-            <div className="rounded-xl bg-white/70 p-3"><span className="block text-xs text-slate-500">Other shop payable</span><strong>{preview.payableAccountName || 'Payable'} +{rupees(preview.postedTotal)} owed</strong></div>
+            <div className="rounded-xl bg-white/70 p-3"><span className="block text-xs text-slate-500">Inter-shop net effect</span>
+              {Number(preview.offsetTotal || 0) > 0 && (
+                <strong className="block">{rupees(preview.offsetTotal)} netted: {preview.netting?.offsetReceivableAccountName || 'Receivable'} {rupees(preview.netting?.offsetReceivableBalance)} → {rupees(preview.netting?.offsetReceivableBalanceAfter)} · {preview.netting?.offsetPayableAccountName || 'Payable'} owed {rupees(preview.netting?.offsetPayableOwed)} → {rupees(preview.netting?.offsetPayableOwedAfter)}</strong>
+              )}
+              {Number(preview.remainderTotal ?? preview.postedTotal ?? 0) > 0 && (
+                <strong className="block">{preview.netting?.remainderReceivableAccountName || preview.receivableAccountName || 'Receivable'} +{rupees(preview.remainderTotal ?? preview.postedTotal)} · {preview.netting?.remainderPayableAccountName || preview.payableAccountName || 'Payable'} +{rupees(preview.remainderTotal ?? preview.postedTotal)} owed</strong>
+              )}
+            </div>
           </div>
           {(preview.missingLastPurchasePrice?.length || 0) > 0 && (
             <p className="text-sm font-semibold text-rose-700">Missing last purchase price: {preview.missingLastPurchasePrice?.join(', ')}. Transfer is blocked; weighted-average cost is not used.</p>
@@ -1088,6 +1112,8 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
   const [updating, setUpdating] = useState(false);
   const [deviceError, setDeviceError] = useState<string | null>(null);
   const [reversingId, setReversingId] = useState<string | null>(null);
+  const [repairingId, setRepairingId] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ kind: 'reverse' | 'repair'; transfer: StockTransfer } | null>(null);
   const updatingRef = useRef(false);
 
   /**
@@ -1182,13 +1208,12 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
     }
   };
 
-  const reverse = async (t: StockTransfer) => {
+  const reverse = (t: StockTransfer) => {
     if (!online || reversingId) return;
-    const reason = window.prompt(
-      `Reverse this transfer? Stock, bottles, receiver cost, ${t.receivableAccountName || 'receivable'} and ${t.payableAccountName || 'payable'} will be reversed. Optional reason:`,
-      '',
-    );
-    if (reason === null) return;
+    setConfirmAction({ kind: 'reverse', transfer: t });
+  };
+
+  const doReverse = async (t: StockTransfer, reason: string) => {
     setReversingId(t.id);
     try {
       const res = await reverseStockTransfer(t.id, reason);
@@ -1201,6 +1226,26 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
       toast.error(errorText(e), { duration: 9000 });
     } finally {
       setReversingId(null);
+    }
+  };
+
+  const repairNetting = (t: StockTransfer) => {
+    if (!online || repairingId) return;
+    setConfirmAction({ kind: 'repair', transfer: t });
+  };
+
+  const doRepairNetting = async (t: StockTransfer) => {
+    setRepairingId(t.id);
+    try {
+      const res = await repairTransferNetting(t.id);
+      toast.success(res.status === 'netted'
+        ? `Netted ${rupees(res.nettedNow)} against inter-shop balance. ${res.offsetReceivableAccountName || 'Receivable'} now ${rupees(res.offsetReceivableBalanceAfter)}; ${res.offsetPayableAccountName || 'Payable'} owed now ${rupees(res.offsetPayableOwedAfter)}.`
+        : (res.message || 'Nothing to net.'), { duration: 8000 });
+      await load();
+    } catch (e) {
+      toast.error(errorText(e), { duration: 9000 });
+    } finally {
+      setRepairingId(null);
     }
   };
 
@@ -1281,13 +1326,26 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
                     {t.status === 'completed' && t.postedTotal != null && (
                       <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
                         <p className="text-xs text-slate-600">
-                          {t.receivableAccountName || 'Receivable'} +{rupees(t.postedTotal)} · {t.payableAccountName || 'Payable'} +{rupees(t.postedTotal)} owed
-                          {t.roundingDifference ? ` · exact ${formatCurrency(Number(t.totalValue || 0))}, rounding ${formatCurrency(Number(t.roundingDifference))}` : ''}
+                          {Number(t.offsetTotal || 0) > 0 && (
+                            <span className="block">{rupees(t.offsetTotal)} netted against inter-shop balance ({t.offsetReceivableAccountName || 'Receivable'} / {t.offsetPayableAccountName || 'Payable'} reduced)</span>
+                          )}
+                          {Number(t.remainderTotal ?? t.postedTotal ?? 0) > 0 && (
+                            <span className="block">{t.receivableAccountName || 'Receivable'} +{rupees(t.remainderTotal ?? t.postedTotal)} · {t.payableAccountName || 'Payable'} +{rupees(t.remainderTotal ?? t.postedTotal)} owed</span>
+                          )}
+                          {t.roundingDifference ? `exact ${formatCurrency(Number(t.totalValue || 0))}, rounding ${formatCurrency(Number(t.roundingDifference))}` : ''}
                         </p>
-                        <button type="button" className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 text-sm font-semibold"
-                          onClick={() => void reverse(t)} disabled={!online || reversingId === t.id}>
-                          {reversingId === t.id ? 'Reversing...' : 'Reverse transfer'}
-                        </button>
+                        <div className="flex flex-wrap gap-2">
+                          {Number(t.remainderTotal ?? t.postedTotal ?? 0) > 0 && (
+                            <button type="button" className="px-3 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 disabled:opacity-50 text-violet-700 text-sm font-semibold"
+                              onClick={() => void repairNetting(t)} disabled={!online || repairingId === t.id}>
+                              {repairingId === t.id ? 'Netting...' : 'Net against inter-shop balance'}
+                            </button>
+                          )}
+                          <button type="button" className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 text-sm font-semibold"
+                            onClick={() => void reverse(t)} disabled={!online || reversingId === t.id}>
+                            {reversingId === t.id ? 'Reversing...' : 'Reverse transfer'}
+                          </button>
+                        </div>
                       </div>
                     )}
                     <table className="w-full text-left border-collapse">
@@ -1336,6 +1394,25 @@ const HistorySection: React.FC<{ online: boolean; shopId: string; reloadKey: num
             );
           })}
         </ul>
+      )}
+      {confirmAction && (
+        <ConfirmActionModal
+          title={confirmAction.kind === 'repair' ? 'Net against inter-shop balance?' : 'Reverse this transfer?'}
+          lines={confirmAction.kind === 'repair'
+            ? [`Net this transfer (${rupees(confirmAction.transfer.remainderTotal ?? confirmAction.transfer.postedTotal)}) against the existing inter-shop balance.`,
+               'The gross receivable/payable pair and the existing inter-shop pair both reduce.',
+               'No stock, cash, sale or expense change.']
+            : [`Stock, bottles, receiver cost, ${confirmAction.transfer.receivableAccountName || 'receivable'} and ${confirmAction.transfer.payableAccountName || 'payable'} will be reversed.`]}
+          confirmLabel={confirmAction.kind === 'repair' ? 'Confirm — net transfer' : 'Confirm — reverse transfer'}
+          danger={confirmAction.kind === 'reverse'}
+          reasonLabel={confirmAction.kind === 'reverse' ? 'Reason' : undefined}
+          busy={!!reversingId || !!repairingId}
+          onCancel={() => setConfirmAction(null)}
+          onConfirm={(reason) => {
+            const a = confirmAction; setConfirmAction(null);
+            if (a.kind === 'repair') void doRepairNetting(a.transfer);
+            else void doReverse(a.transfer, reason);
+          }} />
       )}
     </section>
   );
