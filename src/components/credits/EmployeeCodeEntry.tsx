@@ -17,6 +17,7 @@ import {
   verifyEmployeeCode, recordUsageByCode, fetchCombinedAllowance, fetchAllowanceProfiles,
   fetchProductCategories, fetchAllowanceProducts, type AllowanceProduct,
 } from '../../lib/allowances';
+import { ProductSearchSelect } from '../ui/ProductSearchSelect';
 
 const inputCls = 'bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 w-full';
 const labelCls = 'text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-1';
@@ -42,15 +43,14 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
   const [kind, setKind] = useState<'ml' | 'coil'>('ml');
   const [quantity, setQuantity] = useState<number>(5);
   const [productId, setProductId] = useState('');
-  const [productSearch, setProductSearch] = useState('');
   const [products, setProducts] = useState<AllowanceProduct[]>([]);
   useEffect(() => {
     if (!shopId) return;
     fetchAllowanceProducts(shopId).then(setProducts).catch(() => setProducts([]));
   }, [shopId]);
   const visibleProducts = useMemo(() => products.filter(pr =>
-    (kind === 'ml' ? pr.category === 'e-liquid' : ['coil','coils'].includes(pr.category || '')) &&
-    pr.name.toLowerCase().includes(productSearch.toLowerCase())), [products, kind, productSearch]);
+    (kind === 'ml' ? pr.category === 'e-liquid' : ['coil','coils'].includes(pr.category || ''))),
+    [products, kind]);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [overuseConfirmed, setOveruseConfirmed] = useState(false);
@@ -66,7 +66,7 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
     setIdentified(null); setCode(''); setResult(null);
     setOveruseConfirmed(false);
     setEmployeeView('use');
-    setProductId(''); setProductSearch('');
+    setProductId('');
   }, []);
   // Auto-lock 2 minutes after last interaction while identified.
   const lastActivityRef = useRef(Date.now());
@@ -365,24 +365,20 @@ const EmployeeCodeEntry: React.FC<{ shopId: string | null; onClose?: () => void;
                     value={quantity} onChange={e => { setQuantity(Number(e.target.value)); setOveruseConfirmed(false); }} /></div>
               </div>
               <div><label className={labelCls}>{kind === 'ml' ? 'Flavour (stock deducted, no sale)' : 'Coil (stock deducted, no sale)'}</label>
-                <input className={inputCls} value={productSearch}
-                  onChange={e => setProductSearch(e.target.value)} placeholder="Search…" />
-                <select className={cn(inputCls, 'mt-2')} value={productId}
-                  onChange={e => { setProductId(e.target.value); setOveruseConfirmed(false); }}>
-                  <option value="">Select {kind === 'ml' ? 'flavour' : 'coil'}…</option>
-                  {visibleProducts.map(pr => (
-                    <option key={pr.id} value={pr.id}>
-                      {pr.name} · stock {pr.stockQuantity ?? 0}{kind === 'ml' ? 'ml' : ' pc'}
-                      {kind === 'coil'
+                <ProductSearchSelect products={visibleProducts} value={productId}
+                  placeholder={`Search ${kind === 'ml' ? 'flavour' : 'coil'}…`}
+                  onChange={id => { setProductId(id); setOveruseConfirmed(false); }}
+                  detail={pr0 => {
+                    const pr = pr0 as typeof visibleProducts[number];
+                    return `stock ${pr.stockQuantity ?? 0}${kind === 'ml' ? 'ml' : ' pc'}`
+                      + (kind === 'coil'
                         ? identified.profile.overuseChargeMode === 'custom'
                           ? ` · over-coil ${identified.profile.customOverCoilAmount == null ? 'sale price' : `custom ${formatCurrency(identified.profile.customOverCoilAmount)}/coil`} · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}`
                           : ` · selling price ${formatCurrency(Number(pr.sellingPrice || 0))} · weighted avg cost ${formatCurrency(Number(pr.costPrice || 0))}`
                         : identified.profile.overuseChargeMode === 'custom'
                           ? ` · custom over-ml ${formatCurrency(identified.profile.customOverMlRate ?? 0)}/ml`
-                          : ` · refill sale price ${formatCurrency(Number(pr.pricePerMl) > 0 ? Number(pr.pricePerMl) : 100)}/ml`}
-                    </option>
-                  ))}
-                </select></div>
+                          : ` · refill sale price ${formatCurrency(Number(pr.pricePerMl) > 0 ? Number(pr.pricePerMl) : 100)}/ml`);
+                  }} /></div>
               {coilPreview && selectedProduct && (
                 <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-600 space-y-1">
                   <p><b className="text-slate-900">{selectedProduct.name}</b> weighted-average cost:{' '}
