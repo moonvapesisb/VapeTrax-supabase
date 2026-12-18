@@ -22,7 +22,8 @@ import {
 } from '../../lib/expensePeriod';
 import { isBankGroupAccount } from '../../lib/financeAccounts';
 import { LiabilitySourceOptions, parseLiabilitySource, useLiabilitySources } from '../payables/LiabilitySourceSelect';
-import { ProductSearchSelect } from '../ui/ProductSearchSelect';
+import { PurchaseItemRows } from './PurchaseItemRows';
+import { toPurchaseItemPayload } from '../../lib/purchaseItems';
 import { INVENTORY_PURCHASE_CATEGORY } from '../../lib/bills';
 
 const inputCls = 'w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/20';
@@ -537,7 +538,7 @@ const CreateBillModal: React.FC<{
         expenseDate,
         servicePeriodStart: recognitionForExpenseMonth(expenseMonth, dueDate || expenseDate).servicePeriodStart,
         servicePeriodEnd: recognitionForExpenseMonth(expenseMonth, dueDate || expenseDate).servicePeriodEnd,
-        items: kind === 'inventory' ? items : undefined,
+        items: kind === 'inventory' ? items.map(i => toPurchaseItemPayload(i, products.find(pr => pr.id === i.productId))) : undefined,
       });
       toast.success(kind === 'inventory' ? 'Inventory bill created and stock updated' : 'Bill created');
       onClose(); await reload();
@@ -599,25 +600,8 @@ const CreateBillModal: React.FC<{
               onChange={e => setAmount(e.target.value)} className={inputCls} /></div>
         ) : (
           <div className="space-y-3">
-            <p className="text-xs text-slate-500">Items are chosen from existing Products only. For e-liquid, units = sealed bottles. Stock and weighted-average cost update on save.</p>
-            {items.map((item, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2 items-end">
-                <div className="col-span-5 space-y-1"><label className={labelCls}>Product</label>
-                  <ProductSearchSelect required products={products} value={item.productId}
-                    onChange={productId => setItems(items.map((x, i) => i === idx ? { ...x, productId } : x))} /></div>
-                <div className="col-span-2 space-y-1"><label className={labelCls}>Units</label>
-                  <input required type="number" min={0} step="any" value={item.units} className={inputCls}
-                    onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, units: Number(e.target.value) } : x))} /></div>
-                <div className="col-span-2 space-y-1"><label className={labelCls}>Unit Price</label>
-                  <input required type="number" min={0} step="any" value={item.unitPrice} className={inputCls}
-                    onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, unitPrice: Number(e.target.value) } : x))} /></div>
-                <div className="col-span-2 text-sm font-bold text-slate-900 pb-3">{formatCurrency((item.units || 0) * (item.unitPrice || 0))}</div>
-                <button type="button" className="col-span-1 pb-3 text-slate-400 hover:text-red-600"
-                  onClick={() => setItems(items.filter((_, i) => i !== idx))}><Trash2 size={18} /></button>
-              </div>
-            ))}
-            <button type="button" onClick={() => setItems([...items, { productId: '', units: 1, unitPrice: 0 }])}
-              className="text-sm font-bold text-violet-600">+ Add item</button>
+            <p className="text-xs text-slate-500">Items are chosen from existing Products only. Flavours: bottles × ml per bottle (15/20/30ml) or direct ml — stock is in ml. Coils/devices: units. Weighted-average cost updates on save.</p>
+            <PurchaseItemRows products={products} items={items} onChange={setItems} />
             <div className="flex justify-between font-bold text-slate-900 border-t border-slate-100 pt-3">
               <span>Total</span><span>{formatCurrency(itemsTotal)}</span>
             </div>
@@ -672,6 +656,8 @@ const EditBillModal: React.FC<{
         if (!live) return;
         setItems(rows.map(r => ({
           productId: r.productId, units: Number(r.units), unitPrice: Number(r.unitPrice),
+          bottleSizeMl: r.bottleSizeMl != null ? Number(r.bottleSizeMl) : undefined,
+          entryMode: r.entryMode ?? undefined,
         })));
         setItemsLoaded(true);
       })
@@ -702,7 +688,7 @@ const EditBillModal: React.FC<{
         expenseDate,
         servicePeriodStart: recognitionForExpenseMonth(expenseMonth, dueDate || expenseDate).servicePeriodStart,
         servicePeriodEnd: recognitionForExpenseMonth(expenseMonth, dueDate || expenseDate).servicePeriodEnd,
-        items: isInventory ? items : undefined,
+        items: isInventory ? items.map(i => toPurchaseItemPayload(i, products.find(pr => pr.id === i.productId))) : undefined,
       });
       toast.success(isInventory ? 'Bill updated and stock adjusted' : 'Bill updated');
       onClose(); await reload();
@@ -771,27 +757,10 @@ const EditBillModal: React.FC<{
               Saving reverses the old stock and applies these lines, recalculating
               weighted-average cost. If the old stock has already been sold or a bottle
               opened, the edit is blocked and the product is named — nothing changes.
-              Items are chosen from existing Products only; e-liquid units = sealed bottles.
+              Items are chosen from existing Products only; flavours are bottles × ml per bottle or direct ml, coils/devices are units.
             </p>
             {!itemsLoaded && <p className="text-sm text-slate-500">Loading items...</p>}
-            {items.map((item, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2 items-end">
-                <div className="col-span-5 space-y-1"><label className={labelCls}>Product</label>
-                  <ProductSearchSelect required products={products} value={item.productId}
-                    onChange={productId => setItems(items.map((x, i) => i === idx ? { ...x, productId } : x))} /></div>
-                <div className="col-span-2 space-y-1"><label className={labelCls}>Units</label>
-                  <input required type="number" min={0} step="any" value={item.units} className={inputCls}
-                    onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, units: Number(e.target.value) } : x))} /></div>
-                <div className="col-span-2 space-y-1"><label className={labelCls}>Unit Price</label>
-                  <input required type="number" min={0} step="any" value={item.unitPrice} className={inputCls}
-                    onChange={e => setItems(items.map((x, i) => i === idx ? { ...x, unitPrice: Number(e.target.value) } : x))} /></div>
-                <div className="col-span-2 text-sm font-bold text-slate-900 pb-3">{formatCurrency((item.units || 0) * (item.unitPrice || 0))}</div>
-                <button type="button" aria-label="Remove item" className="col-span-1 pb-3 text-slate-400 hover:text-red-600"
-                  onClick={() => setItems(items.filter((_, i) => i !== idx))}><Trash2 size={18} /></button>
-              </div>
-            ))}
-            <button type="button" onClick={() => setItems([...items, { productId: '', units: 1, unitPrice: 0 }])}
-              className="text-sm font-bold text-violet-600">+ Add item</button>
+            <PurchaseItemRows products={products} items={items} onChange={setItems} />
             <div className="flex justify-between font-bold text-slate-900 border-t border-slate-100 pt-3">
               <span>Total</span><span>{formatCurrency(itemsTotal)}</span>
             </div>
