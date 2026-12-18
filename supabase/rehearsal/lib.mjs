@@ -126,6 +126,10 @@ export const RERUN_UNSAFE = new Map([
   // SQL 25 alone would drop it from finance reference types.
   ['20261214120000_muse_credit_waiver.sql', 'it would drop Muse SQL 28 contraSettlement credits transaction type'],
   ['20261216224500_muse_employee_advances.sql', 'it would drop Muse SQL 28 contraSettlement finance reference type'],
+  // Muse SQL 30 redefines the base record_paid_inventory_expense to
+  // delegate to apply_inventory_items (bottleSizeMl / direct-ml).
+  // This file alone would restore default-size-only stock handling.
+  ['20261212030000_paid_inventory_expense.sql', 'it would undo Muse SQL 30 flavour bottle-size / direct-ml purchase handling'],
 ]);
 
 /** Every migration in supabase/migrations, in filename (= apply) order. */
