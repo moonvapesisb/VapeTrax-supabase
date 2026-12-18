@@ -3,6 +3,7 @@ import { ArrowLeftRight, Edit2, RotateCcw, Trash2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { formatCurrency } from '../../lib/utils';
 import { friendlyError } from '../../lib/errors';
+import { ConfirmActionModal } from '../ui/ConfirmActionModal';
 import {
   createContraSettlement, deleteContraSettlement,
   fetchContraSettlementOptions, reverseContraSettlement,
@@ -24,6 +25,9 @@ export const ContraSettlementSection: React.FC<{
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<ContraSettlement | null>(null);
   const [creating, setCreating] = useState(false);
+  const [pending, setPending] = useState<
+    { kind: 'delete' | 'reverse'; s: ContraSettlement } | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
     fetchContraSettlementOptions(shopId)
@@ -101,32 +105,12 @@ export const ContraSettlementSection: React.FC<{
                         <Edit2 size={12} className="inline mr-1" />Edit
                       </button>
                       <button className="px-2 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 mr-1"
-                        onClick={async () => {
-                          const reason = window.prompt(
-                            'Reason for reversing this settlement? Both shops will be restored.') || '';
-                          try {
-                            await reverseContraSettlement(s.id, shopId, reason);
-                            toast.success('Contra settlement reversed in both shops');
-                            changed();
-                          } catch (e) {
-                            toast.error(friendlyError(e, 'Could not reverse settlement.'));
-                          }
-                        }}>
+                        onClick={() => setPending({ kind: 'reverse', s })}>
                         <RotateCcw size={12} className="inline mr-1" />Reverse
                       </button>
                     </>)}
                     <button className="px-2 py-1 rounded-lg text-xs font-bold bg-rose-50 text-rose-700"
-                      onClick={async () => {
-                        if (!window.confirm(
-                          'Delete this settlement? Posted amounts will be reversed in both shops first.')) return;
-                        try {
-                          await deleteContraSettlement(s.id, shopId, 'deleted from Manage Cash');
-                          toast.success('Contra settlement deleted');
-                          changed();
-                        } catch (e) {
-                          toast.error(friendlyError(e, 'Could not delete settlement.'));
-                        }
-                      }}>
+                      onClick={() => setPending({ kind: 'delete', s })}>
                       <Trash2 size={12} className="inline mr-1" />Delete
                     </button>
                   </>) : (
@@ -145,6 +129,41 @@ export const ContraSettlementSection: React.FC<{
           </tbody>
         </table>
       </div></div>
+      {pending && (
+        <ConfirmActionModal
+          title={pending.kind === 'delete'
+            ? 'Delete this settlement?' : 'Reverse this settlement?'}
+          lines={[pending.kind === 'delete'
+            ? 'Posted amounts will be reversed in both shops first.'
+            : 'Both shops will be restored to before this settlement.',
+            `${pending.s.customerName || 'Customer'} · ${formatCurrency(pending.s.amount)}`]}
+          confirmLabel={pending.kind === 'delete' ? 'Delete' : 'Reverse'}
+          danger={pending.kind === 'delete'}
+          reasonLabel={pending.kind === 'reverse'
+            ? 'Reason for reversing this settlement?' : undefined}
+          busy={busy}
+          onCancel={() => setPending(null)}
+          onConfirm={async reason => {
+            setBusy(true);
+            try {
+              if (pending.kind === 'delete') {
+                await deleteContraSettlement(
+                  pending.s.id, shopId, 'deleted from Manage Cash');
+                toast.success('Contra settlement deleted');
+              } else {
+                await reverseContraSettlement(pending.s.id, shopId, reason);
+                toast.success('Contra settlement reversed in both shops');
+              }
+              setPending(null);
+              changed();
+            } catch (e) {
+              toast.error(friendlyError(e, pending.kind === 'delete'
+                ? 'Could not delete settlement.'
+                : 'Could not reverse settlement.'));
+            } finally { setBusy(false); }
+          }}
+        />
+      )}
       {(creating || editing) && options && (
         <ContraModal
           shopId={shopId}
@@ -186,6 +205,7 @@ const ContraModal: React.FC<{
   const [reference, setReference] = useState(editing?.reference || '');
   const [note, setNote] = useState(editing?.note || '');
   const [saving, setSaving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   const amt = Number(amount) || 0;
   const addBack = editing?.status === 'posted' ? Number(editing.amount) : 0;
@@ -214,12 +234,11 @@ const ContraModal: React.FC<{
       toast.error(`Amount is more than settleable ${formatCurrency(maxAmount)}.`);
       return;
     }
-    if (!window.confirm(
-      `Post contra settlement of ${formatCurrency(amt)}?\n`
-      + `${customer.name} credit ${formatCurrency(custBefore)} -> ${formatCurrency(custBefore - amt)}\n`
-      + `${payable.label} ${formatCurrency(payBefore)} -> ${formatCurrency(payBefore - amt)} owed\n`
-      + `Inter-shop ${formatCurrency(interBefore)} -> ${formatCurrency(interBefore + amt)} both sides\n`
-      + 'No cash/online/Askari movement.')) return;
+    setConfirming(true);
+  };
+
+  const doSubmit = async () => {
+    if (!otherShop || !customer || !payable) return;
     setSaving(true);
     try {
       if (editing) {
@@ -237,6 +256,7 @@ const ContraModal: React.FC<{
         });
       }
       toast.success('Contra settlement recorded in both shops');
+      setConfirming(false);
       onSaved(); onClose();
     } catch (e) {
       toast.error(friendlyError(e, 'Could not record settlement.'));
@@ -342,6 +362,21 @@ const ContraModal: React.FC<{
           </button>
         </div>
       </div>
+      {confirming && customer && payable && (
+        <ConfirmActionModal
+          title={`Post contra settlement of ${formatCurrency(amt)}?`}
+          lines={[
+            `${customer.name} credit ${formatCurrency(custBefore)} → ${formatCurrency(custBefore - amt)}`,
+            `${payable.label} ${formatCurrency(payBefore)} → ${formatCurrency(payBefore - amt)} owed`,
+            `Inter-shop ${formatCurrency(interBefore)} → ${formatCurrency(interBefore + amt)} both sides`,
+            'No cash/online/Askari movement.',
+          ]}
+          confirmLabel="Confirm — post settlement"
+          busy={saving}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => void doSubmit()}
+        />
+      )}
     </div>
   );
 };
